@@ -4,6 +4,8 @@
 
 Paste a Solana token mint and zero tells you how much of its volume looks like real trading. Every flag comes with the transaction hashes behind it, linked to Solscan.
 
+**Live app: [https://zero-rdbn.onrender.com](https://zero-rdbn.onrender.com)** (Render free tier; it sleeps when idle, so the first load can take about a minute.)
+
 Built for **Long Tail**, the CoinGecko API x Superteam hackathon on Solana, in the Analytics, Data & Media track.
 
 ![result](docs/screenshots/result-vine.png)
@@ -59,6 +61,10 @@ set -a; . ./.env; set +a
 npm start               # http://localhost:3000
 npm test                # wash-detection unit tests
 ```
+
+### Deploy on Render
+
+Web service from this repo, runtime Node, plan Free, build `npm ci`, start `npm start`. Render sets `PORT` itself. Add `COINGECKO_API_KEY` and `PUBLIC_URL` (the onrender.com URL) under Environment. Without the key the app uses the free public GeckoTerminal API, which has a low rate limit, so the board fills slowly and each check is slower.
 
 See [`.env.example`](.env.example). Without a key, zero runs on the free public GeckoTerminal API. That gives you 300 trades per pool, and the panels that need paid endpoints (top traders, top holders, top-volume board) are hidden. With a key, zero detects the plan on start-up. It tries `pro-api.coingecko.com` with `x-cg-pro-api-key`, then falls back to the demo base with `x-cg-demo-api-key`. You can override this with `COINGECKO_PLAN`, `COINGECKO_BASE_URL` and `COINGECKO_KEY_HEADER`. The key is only ever sent as a request header. It is never logged or returned.
 
