@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zero · real traction check for Solana tokens</title>
+<meta name="description" content="How much of a Solana token's volume is real? Wash-trade detection with on-chain receipts. Data provided by CoinGecko.">
+<!--OG-->
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><img src="/mark.svg" alt="" width="22" height="31"><span>zero</span></a>
+  <nav><a href="/#board">Most faked today</a><a href="/#api">API</a><a href="https://github.com/WILDCATZWEB3/zero" target="_blank" rel="noopener">GitHub</a></nav>
+</header>
+
+<main id="app">
+  <section class="hero">
+    <h1>Is this volume real?</h1>
+    <p class="sub">Paste a Solana token mint. zero reads its latest trades and separates organic volume from wash patterns, with a transaction receipt for every flag.</p>
+    <form id="f" class="search" autocomplete="off">
+      <input id="q" name="mint" placeholder="Token mint or pool address" spellcheck="false" aria-label="Token mint or pool address">
+      <button type="submit">Check</button>
+    </form>
+    <div id="pick" class="pick"></div>
+  </section>
+
+  <section id="result" hidden></section>
+
+  <section id="board" class="board">
+    <div class="board-head">
+      <h2>Most faked today</h2>
+      <div class="tabs" id="tabs"><button data-src="trending" class="on">Trending</button><button data-src="volume" id="tab-volume" hidden>Top volume</button></div>
+    </div>
+    <p class="muted" id="board-note">Current trending Solana pools, ranked by the share of sampled volume that matches a flagged pattern.</p>
+    <div id="board-body" class="table-wrap"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section id="api" class="api">
+    <h2>Free JSON API</h2>
+    <p class="muted">Wallets, bots and AI agents can ask before they buy.</p>
+    <pre><code>GET /api/check?mint=&lt;SOLANA_MINT&gt;&amp;compact=1</code></pre>
+    <pre><code>{ "score":    { "organicPct": &lt;0-100&gt;, "verdict": "mostly_organic | mixed | mostly_flagged" },
+  "estimate": { "reported24hUsd": &lt;usd&gt;, "real24hUsd": &lt;usd&gt; },
+  "sample":   { "trades": &lt;n&gt;, "note": "Based on the last n trades on this pool ..." } }</code></pre>
+    <p class="muted">Also: <code>/api/board</code> (most-faked list) and <code>/api/card/&lt;mint&gt;.png</code> (share card).</p>
+  </section>
+</main>
+
+<footer class="foot">
+  <div>Data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a> · On-chain receipts on <a href="https://solscan.io" target="_blank" rel="noopener">Solscan</a></div>
+  <div class="muted">Flags describe trading patterns in a sample of recent trades. They are not accusations and not financial advice.</div>
+</footer>
+<script src="/app.js" type="module"></script>
+</body>
+</html>
