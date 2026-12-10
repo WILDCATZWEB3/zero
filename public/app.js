@@ -121,14 +121,14 @@ function render(r) {
       <h3>Holder concentration</h3>
       ${h ? `
         <div class="kv" style="margin-top:0">
-          <div><b>${h.count ? Number(h.count).toLocaleString() : '–'}</b><span>holders</span></div>
-          <div><b>${h.distribution ? pct(h.distribution.top_10, 1) : '–'}</b><span>held by top 10</span></div>
-          <div><b>${h.top10ExPoolsPct !== null && h.top10ExPoolsPct !== undefined ? pct(h.top10ExPoolsPct, 1) : '–'}</b><span>top 10 excl. pools</span></div>
+          ${h.count ? `<div><b>${Number(h.count).toLocaleString()}</b><span>holders</span></div>` : ''}
+          ${h.distribution && h.distribution.top_10 ? `<div><b>${pct(h.distribution.top_10, 1)}</b><span>held by top 10</span></div>` : ''}
+          ${h.list?.length && h.top10ExPoolsPct !== null && h.top10ExPoolsPct !== undefined ? `<div><b>${pct(h.top10ExPoolsPct, 1)}</b><span>top 10 excl. pools</span></div>` : ''}
         </div>
         ${h.list?.length ? `<div class="table-wrap" style="margin-top:14px"><table><thead><tr><th>#</th><th>Holder</th><th class="num">Share</th><th class="num">Value</th></tr></thead><tbody>
         ${h.list.slice(0, 10).map((x) => `<tr><td class="num">${x.rank}</td><td>${acct(x.address, x.label)}</td><td class="num">${pct(x.pct, 2)}</td><td class="num">${usd(x.valueUsd)}</td></tr>`).join('')}
         </tbody></table></div>` : ''}`
-      : '<p class="muted">No holder data for this token.</p>'}
+        : '<p class="muted empty">Holder data not available for this token</p>'}
     </div>
   </div>
   <p class="muted" style="font-size:12px;margin-top:12px">Checked ${new Date(r.meta.generatedAt).toLocaleString()} · ${r.meta.paidFeatures ? 'CoinGecko Pro API' : 'CoinGecko public onchain API'} · Flags describe patterns, not intent.</p>`;

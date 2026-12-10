@@ -132,10 +132,11 @@ export async function fullCheck(input: string, poolHint?: string) {
       const r = await get(`/networks/${NET()}/tokens/${mint}/top_holders?holders=40`, 5 * 60_000);
       const list = (r.data?.attributes?.holders || []).map((h: any) => ({ rank: h.rank, address: h.address, label: h.label, pct: num(h.percentage), valueUsd: num(h.value) }));
       const nonPool = list.filter((h: any) => !/^(LP|Pool)/i.test(h.label || '') && !pools.some((p) => p.address === h.address));
-      holders = { source: 'top_holders', updatedAt: r.data?.attributes?.last_updated_at, top10ExPoolsPct: nonPool.slice(0, 10).reduce((s: number, h: any) => s + h.pct, 0), list: list.slice(0, 15) };
+      if (list.length) holders = { source: 'top_holders', updatedAt: r.data?.attributes?.last_updated_at, top10ExPoolsPct: nonPool.slice(0, 10).reduce((s: number, h: any) => s + h.pct, 0), list: list.slice(0, 15) };
     } catch { holders = null; }
   }
-  if (!holders && info?.holders) {
+  const infoHasHolders = !!(info?.holders && (info.holders.count || info.holders.distribution_percentage?.top_10));
+  if (!holders && infoHasHolders) {
     holders = { source: 'token_info', updatedAt: info.holders.last_updated, top10ExPoolsPct: null, list: [] };
   }
   if (holders && info?.holders) {
