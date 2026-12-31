@@ -28,21 +28,28 @@ export function normalizeTrades(rows: any[], mint: string): Trade[] {
   return out;
 }
 
-export async function fetchTrades(pool: string, mint: string, pages: number, prio = 0) {
-  const rows: any[] = [];
-  let cursor: string | null = null;
-  let truncated = false;
-  const maxPages = config.paid ? Math.max(1, pages) : 1;
-  for (let i = 0; i < maxPages; i++) {
-    let q = `/networks/${NET()}/pools/${pool}/trades?token=${mint}`;
-    if (config.paid) q += `&per_page=300&trading_period=1d${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-    const r = await get(q, 60_000, prio);
-    rows.push(...(r.data || []));
-    cursor = r.meta?.next_cursor ?? null;
-    if (!cursor) break;
-    if (i === maxPages - 1) truncated = true;
+export async function fetchTrades(pool: string, mint: string, pages: number, prio = 0): Promise<{ trades: Trade[]; pages: number; truncated: boolean }> {
+  const startedPaid = config.paid;
+  try {
+    const rows: any[] = [];
+    let cursor: string | null = null;
+    let truncated = false;
+    const maxPages = startedPaid ? Math.max(1, pages) : 1;
+    for (let i = 0; i < maxPages; i++) {
+      let q = `/networks/${NET()}/pools/${pool}/trades?token=${mint}`;
+      if (config.paid) q += `&per_page=300&trading_period=1d${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const r = await get(q, 60_000, prio);
+      if (startedPaid && !config.paid) return fetchTrades(pool, mint, pages, prio);
+      rows.push(...(r.data || []));
+      cursor = r.meta?.next_cursor ?? null;
+      if (!cursor) break;
+      if (i === maxPages - 1) truncated = true;
+    }
+    return { trades: normalizeTrades(rows, mint), pages: Math.ceil(rows.length / 300), truncated: truncated || (!config.paid && rows.length >= 300) };
+  } catch (e) {
+    if (startedPaid && !config.paid) return fetchTrades(pool, mint, pages, prio);
+    throw e;
   }
-  return { trades: normalizeTrades(rows, mint), pages: Math.ceil(rows.length / 300), truncated: truncated || (!config.paid && rows.length >= 300) };
 }
 
 function poolSummary(p: any) {
@@ -101,7 +108,19 @@ export async function quickCheck(mint: string, poolRaw: any) {
   return { mint, pool, a, truncated };
 }
 
-export async function fullCheck(input: string, poolHint?: string) {
+export async function fullCheck(input: string, poolHint?: string): Promise<Awaited<ReturnType<typeof fullCheckOnce>>> {
+  const startedPaid = config.paid;
+  try {
+    const result = await fullCheckOnce(input, poolHint);
+    if (startedPaid && !config.paid) return fullCheckOnce(input, poolHint);
+    return result;
+  } catch (e) {
+    if (startedPaid && !config.paid) return fullCheckOnce(input, poolHint);
+    throw e;
+  }
+}
+
+async function fullCheckOnce(input: string, poolHint?: string) {
   if (!isAddress(input)) throw new UpstreamError(400, 'That does not look like a Solana address.');
   const { mint, pool, pools } = await resolve(input, poolHint);
   const [info, tr] = await Promise.all([tokenInfo(mint), fetchTrades(pool.address, mint, config.maxTradePages)]);

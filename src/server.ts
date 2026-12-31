@@ -15,7 +15,7 @@ const indexHtml = () => fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
 
 const results = new Map<string, { at: number; p: Promise<any> }>();
 function check(mint: string, pool?: string) {
-  const k = `${mint}|${pool || ''}`;
+  const k = `${config.plan}|${mint}|${pool || ''}`;
   const hit = results.get(k);
   if (hit && Date.now() - hit.at < 90_000) return hit.p;
   const p = fullCheck(mint, pool);

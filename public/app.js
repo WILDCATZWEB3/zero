@@ -102,7 +102,7 @@ function render(r) {
     </div>
   </div>
 
-  <div class="grid g2" style="margin-top:16px">
+  ${r.meta.paidFeatures ? `<div class="grid g2" style="margin-top:16px">
     <div class="card">
       <h3>Who's winning</h3>
       ${winners ? `
@@ -130,7 +130,7 @@ function render(r) {
         </tbody></table></div>` : ''}`
         : '<p class="muted empty">Holder data not available for this token</p>'}
     </div>
-  </div>
+  </div>` : ''}
   <p class="muted" style="font-size:12px;margin-top:12px">Checked ${new Date(r.meta.generatedAt).toLocaleString()} · ${r.meta.paidFeatures ? 'CoinGecko Pro API' : 'CoinGecko public onchain API'} · Flags describe patterns, not intent.</p>`;
 }
 
@@ -145,6 +145,15 @@ async function run(mint, pool) {
     const r = await res.json();
     if (!res.ok) throw new Error(r.error || 'Check failed');
     box.innerHTML = render(r);
+    if (!r.meta.paidFeatures) {
+      $('#tab-volume').hidden = true;
+      if (boardSource === 'volume') {
+        boardSource = 'trending';
+        document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x.dataset.src === 'trending'));
+        $('#board-body').innerHTML = '<p class="muted"><span class="spin"></span>Loading…</p>';
+        loadBoard();
+      }
+    }
     document.title = `$${r.token.symbol}: ${r.score.organicPct.toFixed(0)}% organic · zero`;
   } catch (e) { box.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
 }

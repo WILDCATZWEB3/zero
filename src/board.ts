@@ -7,6 +7,7 @@ type Board = { source: string; generatedAt: string | null; rows: Row[]; pending:
 
 const boards: Record<string, Board> = {};
 const builtAt: Record<string, number> = {};
+const boardPlans: Record<string, string> = {};
 
 async function poolList(source: string): Promise<any[]> {
   if (source === 'volume' && config.paid) {
@@ -22,6 +23,7 @@ const STABLE_OR_NATIVE = new Set(['So11111111111111111111111111111111111111112',
 async function build(source: string) {
   const b = boards[source];
   b.building = true;
+  const startedPaid = config.paid;
   try {
     const pools = (await poolList(source)).slice(0, config.boardSize);
     const rows: Row[] = [];
@@ -40,15 +42,35 @@ async function build(source: string) {
       b.pending--;
       b.rows = [...rows].sort((x, y) => y.flaggedPct - x.flaggedPct);
     }
+    if (startedPaid && !config.paid) {
+      // Discard results collected with the previous data plan and rebuild the board.
+      delete boards[source];
+      delete builtAt[source];
+      getBoard(source);
+      return;
+    }
     b.generatedAt = new Date().toISOString();
     builtAt[source] = Date.now();
+  } catch (e) {
+    if (startedPaid && !config.paid) {
+      delete boards[source];
+      delete builtAt[source];
+      getBoard(source);
+      return;
+    }
+    throw e;
   } finally { b.building = false; }
 }
 
 export function getBoard(source = 'trending'): Board {
   if (source !== 'volume') source = 'trending';
   if (!boards[source]) boards[source] = { source, generatedAt: null, rows: [], pending: 0, building: false };
-  const b = boards[source];
+  let b = boards[source];
+  if (b && boardPlans[source] && boardPlans[source] !== config.plan) {
+    if (!b.building) b = boards[source] = { source, generatedAt: null, rows: [], pending: 0, building: false };
+    delete builtAt[source];
+  }
+  if (!b.building && (!builtAt[source] || Date.now() - builtAt[source] > config.boardTtlMs)) boardPlans[source] = config.plan;
   if (!b.building && (!builtAt[source] || Date.now() - builtAt[source] > config.boardTtlMs)) build(source).catch(() => { b.building = false; });
   return b;
 }

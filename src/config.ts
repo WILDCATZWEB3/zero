@@ -2,6 +2,7 @@
 const env = process.env;
 const key = (env.COINGECKO_API_KEY || '').trim();
 type Plan = 'pro' | 'demo' | 'public';
+let downgraded = false;
 let plan: Plan = (env.COINGECKO_PLAN as Plan) || (key ? 'pro' : 'public');
 if (!key) plan = 'public';
 
@@ -24,12 +25,13 @@ export const config = {
   get boardSize(): number { return Number(env.ZERO_BOARD_SIZE || (plan === 'pro' ? 20 : 10)); },
   boardTtlMs: Number(env.ZERO_BOARD_TTL_MS || 10 * 60_000),
   get plan(): Plan { return plan; },
-  get baseUrl(): string { return (env.COINGECKO_BASE_URL || baseFor(plan)).replace(/\/$/, ''); },
-  get keyHeader(): string { return env.COINGECKO_KEY_HEADER || headerFor(plan); },
+  get baseUrl(): string { return ((downgraded ? '' : env.COINGECKO_BASE_URL) || baseFor(plan)).replace(/\/$/, ''); },
+  get keyHeader(): string { return (downgraded ? '' : env.COINGECKO_KEY_HEADER) || headerFor(plan); },
   get hasKey(): boolean { return !!key && plan !== 'public'; },
   get paid(): boolean { return plan === 'pro'; },
   // Minimum gap between upstream calls. Public/demo ~30 req/min; paid plans allow far more.
   get minIntervalMs(): number { return Number(env.CG_MIN_INTERVAL_MS || (plan === 'pro' ? 120 : 2500)); },
   apiKey(): string { return key; },
+  usePublicFallback() { downgraded = true; plan = 'public'; },
   setPlan(p: Plan) { plan = key ? p : 'public'; },
 };
