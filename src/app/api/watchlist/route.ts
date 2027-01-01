@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAddress, isAddress } from "viem";
 import { getSession } from "@/lib/auth";
 import { resolveChain } from "@/lib/chains";
 import { analyzeToken } from "@/lib/analyzer";
+import { isValidSolanaAddress, normalizeSolanaAddress } from "@/lib/solana";
+import { serializeAuthoritySnapshot } from "@/lib/monitor";
 import {
   listWatchlist,
   removeWatchlistItem,
@@ -22,18 +23,18 @@ export async function POST(req: NextRequest) {
   const session = await getSession();
   if (!session) {
     return NextResponse.json(
-      { error: "Sign in with a wallet or email to save tokens to your watchlist." },
+      { error: "Sign in with a Solana wallet or email to save tokens to your watchlist." },
       { status: 401 }
     );
   }
   try {
     const body = await req.json();
     const rawAddr = String(body.address || "").trim();
-    if (!isAddress(rawAddr)) {
-      return NextResponse.json({ error: "Enter a valid EVM token address." }, { status: 400 });
+    if (!isValidSolanaAddress(rawAddr)) {
+      return NextResponse.json({ error: "Enter a valid Solana SPL token mint address." }, { status: 400 });
     }
     const chain = resolveChain(body.chain);
-    const address = getAddress(rawAddr);
+    const address = normalizeSolanaAddress(rawAddr);
     const report = await analyzeToken(address, chain.key);
 
     const item = await upsertWatchlistItem({
@@ -48,7 +49,11 @@ export async function POST(req: NextRequest) {
       alertLiquidity: body.alertLiquidity !== false,
       alertActivity: body.alertActivity !== false,
       lastLiquidityUsd: report.liquidity.totalLiquidityUsd,
-      lastOwner: report.overview.ownerAddress,
+      lastOwner: serializeAuthoritySnapshot({
+        mintAuthority: report.overview.mintAuthority,
+        freezeAuthority: report.overview.freezeAuthority,
+        updateAuthority: report.overview.updateAuthority,
+      }),
       lastCheckedBlock: report.latestBlock,
     });
     return NextResponse.json({ item });

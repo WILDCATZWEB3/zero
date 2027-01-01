@@ -1,7 +1,7 @@
 import type { AlertEvent } from "./types";
 
 function botToken(): string | null {
-  const t = process.env.PROOF_TELEGRAM_BOT_TOKEN?.trim();
+  const t = (process.env.ZERO_TELEGRAM_BOT_TOKEN || process.env.PROOF_TELEGRAM_BOT_TOKEN)?.trim();
   return t ? t : null;
 }
 
@@ -39,14 +39,14 @@ function escapeHtml(s: string): string {
 
 export function formatAlertTelegramMessage(alert: AlertEvent): string {
   return [
-    `<b>PROOF Alert · ${escapeHtml(alert.severity.toUpperCase())}</b>`,
+    `<b>zero Alert · ${escapeHtml(alert.severity.toUpperCase())}</b>`,
     `Token: <b>$${escapeHtml(alert.tokenSymbol)}</b> (<code>${escapeHtml(alert.tokenAddress)}</code>)`,
-    `Network: Robinhood Chain (${alert.chain})`,
+    `Network: ${alert.chain === "solana-devnet" ? "Solana Devnet" : "Solana"}`,
     ``,
     `<b>${escapeHtml(alert.title)}</b>`,
     escapeHtml(alert.detail),
     ``,
-    `<a href="${alert.explorerUrl}">Verify on Robinhood Chain Explorer</a>`,
+    `<a href="${alert.explorerUrl}">Verify on Solscan</a>`,
   ].join("\n");
 }
 
@@ -83,7 +83,7 @@ export function telegramWebhookStatus(): TelegramWebhookStatus {
 
 export async function ensureTelegramWebhook(): Promise<TelegramWebhookStatus> {
   const token = botToken();
-  const secret = process.env.PROOF_TELEGRAM_WEBHOOK_SECRET?.trim() || "";
+  const secret = (process.env.ZERO_TELEGRAM_WEBHOOK_SECRET || process.env.PROOF_TELEGRAM_WEBHOOK_SECRET)?.trim() || "";
   const publicUrl = (process.env.PUBLIC_URL || "").replace(/\/$/, "");
   if (!token) {
     setWebhookState({
@@ -91,7 +91,7 @@ export async function ensureTelegramWebhook(): Promise<TelegramWebhookStatus> {
       attempted: false,
       ok: false,
       url: null,
-      detail: "PROOF_TELEGRAM_BOT_TOKEN is not set. Webhook registration waits for the BotFather token.",
+      detail: "ZERO_TELEGRAM_BOT_TOKEN / PROOF_TELEGRAM_BOT_TOKEN is not set. Webhook registration waits for the BotFather token.",
     });
     return webhookState();
   }
@@ -139,7 +139,7 @@ export async function ensureTelegramWebhook(): Promise<TelegramWebhookStatus> {
 }
 
 export async function resolveTelegramBotUsername(): Promise<string | null> {
-  const configured = process.env.PROOF_TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, "");
+  const configured = (process.env.ZERO_TELEGRAM_BOT_USERNAME || process.env.PROOF_TELEGRAM_BOT_USERNAME)?.trim().replace(/^@/, "");
   if (configured) return configured;
   const token = botToken();
   if (!token) return null;

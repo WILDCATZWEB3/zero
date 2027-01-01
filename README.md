@@ -1,28 +1,37 @@
-<p align="center"><img src="public/brand/proof-logo-512.png" width="96" alt="PROOF"></p>
+<p align="center"><img src="public/brand/zero-logo-512.png" width="96" alt="zero"></p>
 
-# PROOF
+# zero
 
 **Don’t trust the hype. Verify the token.**
 
-Evidence-backed onchain token intelligence, contract security inspection, holder concentration, liquidity depth, and real-time Telegram alerts for **Robinhood Chain**.
+Evidence-backed onchain token intelligence, mint and freeze authority inspection, Token-2022 extension checks, holder concentration, liquidity depth, and real-time Telegram alerts for **Solana**.
 
 - **Live App:** [https://zero-rdbn.onrender.com](https://zero-rdbn.onrender.com)
-- **X:** [@futurelaunchxyz](https://x.com/futurelaunchxyz)
 
 ## Supported Networks
 
-| Network | Chain ID | Official RPC | Official Explorer |
-| --- | --- | --- | --- |
-| Robinhood Chain Mainnet | `4663` | `https://rpc.mainnet.chain.robinhood.com` | `https://robinhoodchain.blockscout.com` |
-| Robinhood Chain Testnet | `46630` | `https://rpc.testnet.chain.robinhood.com` | `https://explorer.testnet.chain.robinhood.com` |
+| Network | RPC | Explorer |
+| --- | --- | --- |
+| Solana Mainnet | `SOLANA_RPC_URL` (default `https://api.mainnet-beta.solana.com`) | [Solscan](https://solscan.io) |
+| Solana Devnet | `SOLANA_DEVNET_RPC_URL` (default `https://api.devnet.solana.com`) | [Solscan Devnet](https://solscan.io/?cluster=devnet) |
 
 ## Capabilities
 
-- **Token Scanner & Evidence Report:** Paste any Robinhood Chain ERC-20 address without connecting a wallet or spending gas. Reads live ERC-20 metadata, owner/admin/pause state, EIP-1967/1822/1167 proxy slots, verified Sourcify & Blockscout source/ABI, and bytecode selectors.
-- **Severity-Grouped Findings:** Critical, High, Medium, Low, and Informational findings linked directly to Robinhood Chain explorer evidence. Explicitly separates confirmed onchain checks from items that could not be verified. No arbitrary single score.
-- **Holder Intelligence:** Top 10 and Top 20 holder concentration excluding burn addresses, DEX LP pools, and smart-contract infrastructure wallets.
-- **Liquidity & Activity:** Live DEX pools, reserves, volume, and pricing from DexScreener alongside onchain `Transfer` activity charts and large-movement flags.
-- **Watchlist & Telegram Alerts:** SIWE (wagmi) or email sign-in, per-token alert thresholds, onchain event monitor with `event_id` deduplication, and secure one-time `/start <token>` Telegram bot linking.
+- **Token Scanner & Evidence Report:** Paste any Solana SPL or Token-2022 mint address without connecting a wallet or spending SOL. Validates base58 32-byte public keys, rejects non-mint accounts, and inspects mint/freeze authorities, Metaplex and Token-2022 metadata mutability, Token-2022 extensions, program upgradeability, Pump.fun bonding curve PDAs, and LP burn/lock status.
+- **Severity-Grouped Findings:** Critical, High, Medium, Low, and Informational findings linked directly to Solscan evidence. Separates confirmed onchain checks from items that could not be verified. No arbitrary single score.
+- **Holder Intelligence:** Top 10 and Top 20 holder concentration via Solana RPC `getTokenLargestAccounts` + owner resolution (with RugCheck indexed fallback when public RPC rate-limits), excluding LP vaults, bonding curves, burn addresses, and known CEX/program accounts.
+- **Liquidity & Activity:** Per-token aggregated DEX pools, reserves, volume, and pricing from DexScreener and Jupiter, alongside recent Solana RPC transfers and swaps.
+- **Watchlist & Telegram Alerts:** Solana wallet (Phantom/Solflare) or email sign-in, per-token alert thresholds, onchain event monitor with `event_id` deduplication, and secure one-time `/start <token>` Telegram bot linking.
+
+## Environment Variables
+
+- `SOLANA_RPC_URL` — optional dedicated Solana mainnet RPC (defaults to public `https://api.mainnet-beta.solana.com`).
+- `DATABASE_URL` — Postgres connection string for durable watchlists, accounts, alerts, and Telegram links.
+- `PROOF_SESSION_SECRET` (or `ZERO_SESSION_SECRET`) — HMAC signing secret for user sessions.
+- `PROOF_CRON_SECRET` (or `ZERO_CRON_SECRET`) — secret for `/api/monitor/run` and `/api/admin/telegram-webhook`.
+- `PROOF_TELEGRAM_WEBHOOK_SECRET` (or `ZERO_TELEGRAM_WEBHOOK_SECRET`) — secret header for `/api/telegram/webhook`.
+- `ZERO_TELEGRAM_BOT_TOKEN` (or `PROOF_TELEGRAM_BOT_TOKEN`) — dedicated BotFather token.
+- `ZERO_TELEGRAM_BOT_USERNAME` (or `PROOF_TELEGRAM_BOT_USERNAME`) — optional bot username (auto-resolved via `getMe` if omitted).
 
 ## Local Development
 
@@ -33,33 +42,6 @@ npm test
 npm run build
 ```
 
-## Database & Supabase Migration
-
-PROOF runs out of the box with a local ephemeral JSON store when `DATABASE_URL` is unset. For durable production persistence (Supabase Postgres or Render Postgres), set `DATABASE_URL` and PROOF automatically initializes a dedicated `proof` schema (also provided in `supabase/schema.sql`).
-
-## Durable storage
-
-Set `DATABASE_URL` to the shared Render Postgres instance `future-protocol-db`. PROOF creates and uses only the `proof` schema. It does not read or write `amphis`, `catz_intel`, `future_launchpad`, `public`, or `truemarket`.
-
-That free Render Postgres instance expires on January 17, 2027. After that date, watchlists, accounts, alerts, and Telegram links stored there will stop being available unless the database is upgraded or moved, for example to Supabase.
-
-Also set `PROOF_SESSION_SECRET`, `PROOF_CRON_SECRET`, and `PROOF_TELEGRAM_WEBHOOK_SECRET`.
-
-## Alert monitor schedule
-
-Render cron jobs are billed, so PROOF does not use one.
-
-While the web service is awake, an in-process scheduler runs `/api/monitor/run` logic every 5 minutes and once shortly after startup. A caller can also `POST /api/monitor/run` with header `x-proof-cron-secret` set to `PROOF_CRON_SECRET`.
-
-The free Render web service sleeps after inactivity. Sleeping stops the in-process timer. Monitoring does not continue in the background while the instance is asleep. The GitHub Actions workflow `.github/workflows/proof-monitor.yml` requests the live health endpoint every 10 minutes. That request wakes the service, and startup runs a monitor cycle. GitHub scheduled workflows can be delayed, so this is a wake-up, not a guaranteed exact interval. `GET /api/health` reports the scheduler state and the latest recorded monitor run.
-
-## Telegram Bot Setup
-
-1. Create a dedicated bot with `@BotFather`. Do not reuse another project's bot token.
-2. Set `PROOF_TELEGRAM_BOT_TOKEN` on the zero Render service. `PROOF_TELEGRAM_BOT_USERNAME` is optional: if it is missing, PROOF asks Telegram for the bot username.
-3. On startup, PROOF registers `https://zero-rdbn.onrender.com/api/telegram/webhook` automatically when the bot token and `PUBLIC_URL` are present.
-4. To register it again, `POST /api/admin/telegram-webhook` with header `x-proof-cron-secret` set to `PROOF_CRON_SECRET`.
-
 ---
 
-**PROOF — Know what you’re holding.**
+**zero — Know what you’re holding.**

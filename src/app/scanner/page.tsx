@@ -43,7 +43,7 @@ export default function ScannerPage() {
             Token Scanner
           </p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">
-            Inspect any Robinhood Chain ERC-20
+            Inspect any Solana SPL / Token-2022
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-[#8a8a94]">
             Direct RPC contract inspection, Sourcify &amp; Blockscout verification checks, holder concentration, and live DEX liquidity.
@@ -53,21 +53,21 @@ export default function ScannerPage() {
         <div className="inline-flex rounded-lg border border-[#242429] bg-[#0c0c0e] p-1 text-xs">
           <button
             type="button"
-            onClick={() => setChain("mainnet")}
+            onClick={() => setChain("solana")}
             className={`rounded-md px-3 py-1.5 font-mono transition-colors ${
-              chain === "mainnet" ? "bg-white text-black font-medium" : "text-[#8a8a94] hover:text-white"
+              chain === "solana" ? "bg-white text-black font-medium" : "text-[#8a8a94] hover:text-white"
             }`}
           >
-            Mainnet (4663)
+            Solana Mainnet
           </button>
           <button
             type="button"
-            onClick={() => setChain("testnet")}
+            onClick={() => setChain("solana-devnet")}
             className={`rounded-md px-3 py-1.5 font-mono transition-colors ${
-              chain === "testnet" ? "bg-white text-black font-medium" : "text-[#8a8a94] hover:text-white"
+              chain === "solana-devnet" ? "bg-white text-black font-medium" : "text-[#8a8a94] hover:text-white"
             }`}
           >
-            Testnet (46630)
+            Solana Devnet
           </button>
         </div>
       </div>
@@ -107,7 +107,7 @@ export default function ScannerPage() {
                     <th className="px-4 py-3">Token</th>
                     <th className="px-4 py-3 text-right">Price</th>
                     <th className="px-4 py-3 text-right">
-                      {chain === "mainnet" ? "Pool liquidity (sum)" : "Holders"}
+                      {chain === "solana" ? "Pool liquidity (sum)" : "Holders"}
                     </th>
                     <th className="px-4 py-3 text-right">Action</th>
                   </tr>
@@ -123,7 +123,7 @@ export default function ScannerPage() {
                         {fmtUsd(t.priceUsd)}
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-xs text-[#d4d4d8] tabular">
-                        {chain === "mainnet"
+                        {chain === "solana"
                           ? fmtUsd(t.liquidityUsd)
                           : t.holdersCount !== null
                             ? t.holdersCount.toLocaleString()

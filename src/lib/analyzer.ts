@@ -1,40 +1,31 @@
 import {
-  formatUnits,
-  getAddress,
-  isAddress,
-  zeroAddress,
-  type Address,
-  type Hex,
-} from "viem";
-import {
   CHAINS,
   explorerAddressUrl,
-  explorerBlockUrl,
   explorerTokenUrl,
   explorerTxUrl,
   type ChainKey,
 } from "./chains";
 import { cached } from "./cache";
 import {
-  detectMinimalProxyEip1167,
-  EIP1822_UUPS_SLOT,
-  EIP1967_ADMIN_SLOT,
-  EIP1967_BEACON_SLOT,
-  EIP1967_IMPLEMENTATION_SLOT,
-  ERC20_ABI,
-  EVENT_TOPICS,
-  extractAddressFromSlot,
-  getClient,
-  safeReadContract,
-  scanBytecodeSelectors,
-} from "./rpc";
+  deriveMetaplexMetadataPda,
+  derivePumpFunBondingCurvePda,
+  inspectUpgradeableProgram,
+  isValidSolanaAddress,
+  KNOWN_SOLANA_ACCOUNTS,
+  normalizeSolanaAddress,
+  parseMetaplexMetadataAccount,
+  parsePumpFunBondingCurve,
+  solanaRpcCall,
+  SYSTEM_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from "./solana";
 import {
-  fetchBlockscoutContract,
-  fetchBlockscoutHolders,
-  fetchBlockscoutToken,
-  fetchBlockscoutTransfers,
   fetchDexScreenerToken,
-  fetchSourcifyContract,
+  fetchJupiterPrice,
+  fetchJupiterToken,
+  fetchOffchainMetadataJson,
+  fetchRugCheckReport,
 } from "./providers";
 import type {
   ActivityBucket,
@@ -43,18 +34,15 @@ import type {
   HolderEntry,
   HolderIntelligence,
   LiquiditySummary,
-  ProxyInfo,
+  LpLockSummary,
+  ProgramUpgradeabilityInfo,
+  PumpFunStatus,
   SecurityFinding,
   Severity,
+  Token2022ExtensionInfo,
   TokenReport,
   VerificationItem,
 } from "./types";
-
-const BURN_ADDRESSES = new Set([
-  "0x0000000000000000000000000000000000000000",
-  "0x000000000000000000000000000000000000dead",
-  "0x0000000000000000000000000000000000000001",
-]);
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   Critical: 0,
@@ -90,252 +78,367 @@ export function concentrationFromHolders(
     top10ConcentrationPct: eoa.length ? sum(eoa.slice(0, 10)) : null,
     top20ConcentrationPct: eoa.length ? sum(eoa.slice(0, 20)) : null,
     excludedBurnPct: sum(sorted.filter((e) => e.category === "burn")),
-    excludedLpPct: sum(sorted.filter((e) => e.category === "lp")),
-    excludedInfrastructurePct: sum(sorted.filter((e) => e.category === "infrastructure")),
+    excludedLpPct: sum(sorted.filter((e) => e.category === "lp" || e.category === "bonding_curve")),
+    excludedInfrastructurePct: sum(
+      sorted.filter((e) => e.category === "infrastructure" || e.category === "cex")
+    ),
   };
 }
 
-export function classifyHolderAddress(
-  address: string,
+export function classifySolanaHolder(
+  ownerAddress: string,
+  tokenAccountAddress: string | null,
   lpAddresses: Set<string>,
-  isContract: boolean,
-  knownLabel?: string | null
+  bondingCurveAddress: string | null,
+  knownAccounts?: Record<string, { name?: string; type?: string }>
 ): { category: HolderEntry["category"]; label: string | null } {
-  const lower = address.toLowerCase();
-  if (BURN_ADDRESSES.has(lower)) {
-    return { category: "burn", label: lower.endsWith("dead") ? "Burn (0x...dEaD)" : "Null / Burn" };
+  if (bondingCurveAddress && (ownerAddress === bondingCurveAddress || tokenAccountAddress === bondingCurveAddress)) {
+    return { category: "bonding_curve", label: "Pump.fun Bonding Curve" };
   }
-  if (lpAddresses.has(lower)) {
-    return { category: "lp", label: knownLabel || "DEX Liquidity Pool" };
+
+  const staticKnown = KNOWN_SOLANA_ACCOUNTS[ownerAddress] || (tokenAccountAddress ? KNOWN_SOLANA_ACCOUNTS[tokenAccountAddress] : undefined);
+  if (staticKnown) {
+    return { category: staticKnown.category, label: staticKnown.label };
   }
-  if (isContract) {
-    return { category: "infrastructure", label: knownLabel || "Smart Contract / Infrastructure" };
+
+  if (lpAddresses.has(ownerAddress) || (tokenAccountAddress && lpAddresses.has(tokenAccountAddress))) {
+    return { category: "lp", label: "DEX Liquidity Pool Vault" };
   }
-  return { category: "eoa", label: knownLabel || null };
+
+  const rcKnown = knownAccounts?.[ownerAddress] || (tokenAccountAddress ? knownAccounts?.[tokenAccountAddress] : undefined);
+  if (rcKnown) {
+    const type = (rcKnown.type || "").toUpperCase();
+    const name = rcKnown.name || "Known Protocol Account";
+    if (type === "AMM" || /pool|raydium|orca|meteora|whirlpool|pumpswap/i.test(name)) {
+      return { category: "lp", label: name };
+    }
+    if (/pump.?fun/i.test(name)) {
+      return { category: "bonding_curve", label: name };
+    }
+    if (/binance|coinbase|kraken|okx|bybit|gate|mexc|kucoin|cex|exchange/i.test(name) || type === "EXCHANGE") {
+      return { category: "cex", label: name };
+    }
+    if (/burn|incinerator|dead/i.test(name)) {
+      return { category: "burn", label: name };
+    }
+    if (type === "LOCKER" || type === "BRIDGE" || type === "PROGRAM" || /vault|locker|treasury|program/i.test(name)) {
+      return { category: "infrastructure", label: name };
+    }
+  }
+
+  return { category: "eoa", label: null };
 }
 
-export function analyzeAbiAndSource(
-  abiNames: Set<string>,
-  sourceCombined: string,
-  selectors: ReturnType<typeof scanBytecodeSelectors>,
-  contractUrl: string,
-  implUrl: string | null,
-  ownerAddress: string | null,
-  ownerType: TokenReport["overview"]["ownerType"],
-  paused: boolean | null,
-  proxy: ProxyInfo
-): SecurityFinding[] {
+export interface RawToken2022Extension {
+  extension: string;
+  state?: Record<string, unknown>;
+}
+
+export function parseToken2022Extensions(rawExtensions: RawToken2022Extension[]): Token2022ExtensionInfo[] {
+  const out: Token2022ExtensionInfo[] = [];
+  for (const ext of rawExtensions) {
+    const name = ext.extension;
+    const state = ext.state || {};
+    if (name === "permanentDelegate") {
+      const delegate = typeof state.delegate === "string" ? state.delegate : null;
+      out.push({
+        extension: "permanentDelegate",
+        summary: delegate
+          ? `Permanent delegate ${delegate} can transfer or burn tokens from any holder account without approval.`
+          : "Permanent delegate extension is enabled on this mint.",
+        risk: delegate ? "Critical" : "Medium",
+        raw: state,
+      });
+    } else if (name === "transferHook") {
+      const programId = typeof state.programId === "string" ? state.programId : null;
+      const authority = typeof state.authority === "string" ? state.authority : null;
+      out.push({
+        extension: "transferHook",
+        summary: programId
+          ? `Transfer hook invokes external program ${programId} on every token transfer.`
+          : authority
+            ? `Transfer hook extension is present with authority ${authority} (no hook program currently set).`
+            : "Transfer hook extension present with no active program.",
+        risk: programId ? "High" : authority ? "Medium" : "Informational",
+        raw: state,
+      });
+    } else if (name === "transferFeeConfig") {
+      const newer = (state.newerTransferFee as { transferFeeBasisPoints?: number; maximumFee?: number } | undefined) || {};
+      const bps = Number(newer.transferFeeBasisPoints || 0);
+      const auth = typeof state.transferFeeConfigAuthority === "string" ? state.transferFeeConfigAuthority : null;
+      out.push({
+        extension: "transferFeeConfig",
+        summary:
+          bps > 0
+            ? `Active transfer fee of ${(bps / 100).toFixed(2)}% (${bps} bps) on transfers.${auth ? ` Fee authority: ${auth}.` : ""}`
+            : auth
+              ? `Transfer fee extension is enabled at 0%, but fee authority ${auth} can raise it.`
+              : "Transfer fee extension is configured at 0% with no active config authority.",
+        risk: bps > 0 ? "High" : auth ? "Medium" : "Informational",
+        raw: state,
+      });
+    } else if (name === "defaultAccountState") {
+      const defaultState = String(state.state || "initialized").toLowerCase();
+      out.push({
+        extension: "defaultAccountState",
+        summary:
+          defaultState === "frozen"
+            ? "New token accounts are created frozen by default and require freeze authority approval before transferring."
+            : `Default account state is ${defaultState}.`,
+        risk: defaultState === "frozen" ? "High" : "Informational",
+        raw: state,
+      });
+    } else if (name === "nonTransferable") {
+      out.push({
+        extension: "nonTransferable",
+        summary: "Mint is soulbound / non-transferable: holders cannot transfer tokens between wallets.",
+        risk: "High",
+        raw: state,
+      });
+    } else if (name === "mintCloseAuthority") {
+      const closeAuth = typeof state.closeAuthority === "string" ? state.closeAuthority : null;
+      out.push({
+        extension: "mintCloseAuthority",
+        summary: closeAuth
+          ? `Mint close authority ${closeAuth} can close the mint account once supply reaches zero.`
+          : "Mint close authority extension is present with no active authority.",
+        risk: closeAuth ? "Medium" : "Informational",
+        raw: state,
+      });
+    } else if (name === "confidentialTransferMint") {
+      out.push({
+        extension: "confidentialTransferMint",
+        summary: "Confidential transfers extension is enabled (zero-knowledge encrypted transfer amounts).",
+        risk: "Informational",
+        raw: state,
+      });
+    } else if (name === "interestBearingConfig") {
+      const rate = state.currentRate !== undefined ? Number(state.currentRate) : null;
+      out.push({
+        extension: "interestBearingConfig",
+        summary:
+          rate !== null
+            ? `Interest-bearing token extension configured at ${(rate / 100).toFixed(2)}% (${rate} bps) nominal UI rate.`
+            : "Interest-bearing token extension is enabled.",
+        risk: "Informational",
+        raw: state,
+      });
+    } else if (name === "tokenMetadata" || name === "metadataPointer" || name === "confidentialTransferFeeConfig") {
+      out.push({
+        extension: name,
+        summary: `Token-2022 ${name} extension present.`,
+        risk: "Informational",
+        raw: state,
+      });
+    }
+  }
+  return out;
+}
+
+export function evaluateSolanaSecurityFindings(input: {
+  mintAddress: string;
+  tokenExplorerUrl: string;
+  accountUrl: (addr: string) => string;
+  tokenProgram: "spl-token" | "token-2022";
+  mintAuthority: string | null;
+  freezeAuthority: string | null;
+  metadataMutable: boolean | null;
+  updateAuthority: string | null;
+  extensions: Token2022ExtensionInfo[];
+  programUpgradeability: ProgramUpgradeabilityInfo[];
+  pumpFun: PumpFunStatus | null;
+  lpStatus: LpLockSummary | null;
+}): SecurityFinding[] {
   const findings: SecurityFinding[] = [];
-  const hasAbi = abiNames.size > 0;
-  const hasSource = sourceCombined.length > 0;
-  const evBase = [
-    { label: "Inspect contract on explorer", url: contractUrl, kind: "contract" as const },
-    ...(implUrl ? [{ label: "Inspect implementation", url: implUrl, kind: "implementation" as const }] : []),
-  ];
+  const tokenEv = [{ label: "Inspect mint on Solscan", url: input.tokenExplorerUrl, kind: "contract" as const }];
 
-  const hasFn = (patterns: RegExp[], selectorCategory?: string) => {
-    for (const fn of abiNames) {
-      if (patterns.some((p) => p.test(fn))) return { hit: true, method: "verified_abi" as const, matched: fn };
-    }
-    if (selectorCategory) {
-      const sel = selectors.find((s) => s.category === selectorCategory);
-      if (sel) return { hit: true, method: "bytecode_selector" as const, matched: sel.name };
-    }
-    return { hit: false, method: null, matched: null };
-  };
-
-  // 1. Upgradeable Proxy
-  if (proxy.isProxy) {
-    const sev: Severity = proxy.adminAddress || ownerType !== "renounced" ? "High" : "Medium";
+  // 1. Mint authority
+  if (input.mintAuthority) {
     findings.push({
-      id: "proxy-upgradeable",
-      severity: sev,
-      title: `Upgradeable proxy architecture (${proxy.proxyType || "EIP-1967"})`,
-      reason: proxy.implementationAddress
-        ? `Contract delegates execution to implementation ${proxy.implementationAddress}. ${proxy.adminAddress ? `Proxy admin is ${proxy.adminAddress}.` : "An authorized admin can replace contract logic in future upgrades."}`
-        : "Contract uses proxy storage slots or delegatecall forwarding, allowing logic changes if an admin remains active.",
-      mechanism: "Proxy / Upgradeability",
-      source: "storage_slot",
-      confirmed: true,
-      evidence: evBase,
-    });
-  }
-
-  // 2. Ownership status
-  if (ownerType === "eoa" && ownerAddress) {
-    findings.push({
-      id: "owner-eoa",
+      id: "mint-authority-active",
       severity: "High",
-      title: "Privileged owner is an externally owned account (EOA)",
-      reason: `owner() resolves to ${ownerAddress}, which has no contract bytecode (not a multisig or timelock). A single private key controls privileged functions.`,
-      mechanism: "Ownership & Access Control",
-      source: "onchain_read",
-      confirmed: true,
-      evidence: [
-        { label: `Owner ${ownerAddress.slice(0, 6)}...${ownerAddress.slice(-4)}`, url: contractUrl.replace(/\/address\/.+$/, `/address/${ownerAddress}`), kind: "address" },
-        ...evBase,
-      ],
-    });
-  } else if (ownerType === "contract" && ownerAddress) {
-    findings.push({
-      id: "owner-contract",
-      severity: "Low",
-      title: "Contract ownership is held by a smart contract",
-      reason: `owner() resolves to contract ${ownerAddress} (such as a multisig, governance controller, or bridge gateway) rather than an EOA.`,
-      mechanism: "Ownership & Access Control",
-      source: "onchain_read",
-      confirmed: true,
-      evidence: [
-        { label: `Owner contract ${ownerAddress.slice(0, 6)}...${ownerAddress.slice(-4)}`, url: contractUrl.replace(/\/address\/.+$/, `/address/${ownerAddress}`), kind: "address" },
-      ],
-    });
-  } else if (ownerType === "renounced") {
-    findings.push({
-      id: "owner-renounced",
-      severity: "Informational",
-      title: "Ownership appears renounced (zero address)",
-      reason: "owner() returns the zero address (0x0000...0000). Note that role-based AccessControl or proxy admins may still exist independently.",
-      mechanism: "Ownership & Access Control",
-      source: "onchain_read",
-      confirmed: true,
-      evidence: evBase,
-    });
-  }
-
-  // 3. Minting capability
-  const mintCheck = hasFn([/^mint$/i, /^_?mintto$/i, /^bridgemint$/i, /^issue$/i], "mint");
-  if (mintCheck.hit) {
-    const isBridge = /bridge|gateway|l2|arbitrum/i.test(sourceCombined);
-    findings.push({
-      id: "mint-capability",
-      severity: ownerType === "renounced" ? "Medium" : isBridge ? "Medium" : "High",
-      title: "Minting mechanism detected",
-      reason: `Detected ${mintCheck.matched} (${mintCheck.method === "verified_abi" ? "verified ABI" : "bytecode selector"}). ${isBridge ? "Source indicates canonical bridge or gateway minting semantics." : "Authorized roles may increase total supply and dilute holders."}`,
+      title: "Mint authority is active",
+      reason: `Mint authority ${input.mintAuthority} can mint additional supply at any time and dilute existing holders.`,
       mechanism: "Supply Control",
-      source: mintCheck.method!,
-      confirmed: mintCheck.method === "verified_abi",
-      evidence: evBase,
+      source: "onchain_read",
+      confirmed: true,
+      evidence: [
+        { label: `Mint authority ${input.mintAuthority.slice(0, 6)}...${input.mintAuthority.slice(-4)}`, url: input.accountUrl(input.mintAuthority), kind: "address" },
+        ...tokenEv,
+      ],
+    });
+  } else {
+    findings.push({
+      id: "mint-authority-revoked",
+      severity: "Informational",
+      title: "Mint authority is revoked",
+      reason: "Onchain mint account shows mintAuthority = null. No new tokens can be minted.",
+      mechanism: "Supply Control",
+      source: "onchain_read",
+      confirmed: true,
+      evidence: tokenEv,
     });
   }
 
-  // 4. Pause capability
-  const pauseCheck = hasFn([/^pause$/i, /^setpaused$/i, /^freezeall$/i], "pause");
-  if (paused === true) {
+  // 2. Freeze authority
+  if (input.freezeAuthority) {
     findings.push({
-      id: "currently-paused",
-      severity: "Critical",
-      title: "Token transfers are currently PAUSED",
-      reason: "Onchain call paused() returned true. Holders may be unable to transfer or sell tokens while paused.",
+      id: "freeze-authority-active",
+      severity: "High",
+      title: "Freeze authority is active",
+      reason: `Freeze authority ${input.freezeAuthority} can freeze individual holder token accounts and block transfers or sells.`,
       mechanism: "Transfer Restrictions",
       source: "onchain_read",
       confirmed: true,
-      evidence: evBase,
+      evidence: [
+        { label: `Freeze authority ${input.freezeAuthority.slice(0, 6)}...${input.freezeAuthority.slice(-4)}`, url: input.accountUrl(input.freezeAuthority), kind: "address" },
+        ...tokenEv,
+      ],
     });
-  } else if (pauseCheck.hit) {
+  } else {
     findings.push({
-      id: "pause-capability",
-      severity: "Medium",
-      title: "Contract can pause token transfers",
-      reason: `Detected ${pauseCheck.matched}. An authorized pauser or admin can halt transfers.`,
-      mechanism: "Transfer Restrictions",
-      source: pauseCheck.method!,
-      confirmed: pauseCheck.method === "verified_abi",
-      evidence: evBase,
-    });
-  }
-
-  // 5. Blacklist / Freeze capability
-  const blacklistCheck = hasFn(
-    [/blacklist/i, /blocklist/i, /denylist/i, /^freeze(account|address)?$/i, /setbot/i],
-    "blacklist"
-  );
-  if (blacklistCheck.hit) {
-    findings.push({
-      id: "blacklist-capability",
-      severity: "High",
-      title: "Address blacklist or freeze mechanism detected",
-      reason: `Detected ${blacklistCheck.matched}. Privileged accounts can restrict specific addresses from sending or receiving tokens.`,
-      mechanism: "Transfer Restrictions",
-      source: blacklistCheck.method!,
-      confirmed: blacklistCheck.method === "verified_abi",
-      evidence: evBase,
-    });
-  }
-
-  // 6. Modifiable fees / taxes
-  const feeCheck = hasFn([/set.*(fee|tax)/i, /update.*(fee|tax)/i, /excludefromfee/i], "fee");
-  if (feeCheck.hit) {
-    findings.push({
-      id: "fee-modifiable",
-      severity: "Medium",
-      title: "Transfer fee or tax parameters detected",
-      reason: `Detected ${feeCheck.matched}. Transfer fees can reduce realized proceeds or be modified by privileged accounts.`,
-      mechanism: "Fee / Tax Controls",
-      source: feeCheck.method!,
-      confirmed: feeCheck.method === "verified_abi",
-      evidence: evBase,
-    });
-  }
-
-  // 7. MaxTx / MaxWallet / Trading toggle restrictions
-  const restrictCheck = hasFn(
-    [/setmax(tx|wallet|transaction)/i, /trading(enabled|open)/i, /cooldown/i],
-    "restriction"
-  );
-  if (restrictCheck.hit) {
-    findings.push({
-      id: "transfer-limits",
-      severity: "Medium",
-      title: "Configurable transfer or wallet limits detected",
-      reason: `Detected ${restrictCheck.matched}. Contract contains logic that can cap transaction size, wallet balance, or trading windows.`,
-      mechanism: "Transfer Restrictions",
-      source: restrictCheck.method!,
-      confirmed: restrictCheck.method === "verified_abi",
-      evidence: evBase,
-    });
-  }
-
-  // 8. AccessControl roles
-  const roleCheck = hasFn([/^grantrole$/i, /^revokerole$/i]);
-  if (roleCheck.hit) {
-    findings.push({
-      id: "role-access-control",
+      id: "freeze-authority-revoked",
       severity: "Informational",
-      title: "Role-based access control (AccessControl) present",
-      reason: "Contract exposes grantRole/revokeRole functions. Role holders may exercise privileged actions independent of Ownable.owner().",
-      mechanism: "Ownership & Access Control",
-      source: "verified_abi",
+      title: "Freeze authority is revoked",
+      reason: "Onchain mint account shows freezeAuthority = null. Holder accounts cannot be frozen via SPL freeze.",
+      mechanism: "Transfer Restrictions",
+      source: "onchain_read",
       confirmed: true,
-      evidence: evBase,
+      evidence: tokenEv,
     });
   }
 
-  // 9. Selfdestruct or raw delegatecall in verified source
-  if (hasSource && /\bselfdestruct\s*\(/i.test(sourceCombined)) {
+  // 3. Metadata mutability
+  if (input.metadataMutable === true) {
+    const hasRealUpdateAuth = Boolean(input.updateAuthority && input.updateAuthority !== SYSTEM_PROGRAM_ID);
     findings.push({
-      id: "selfdestruct-present",
-      severity: "Critical",
-      title: "selfdestruct instruction found in verified source",
-      reason: "Verified source code references selfdestruct(), which could permanently destroy contract state if reachable.",
-      mechanism: "Destructive Opcode",
-      source: "verified_source",
-      confirmed: true,
-      evidence: evBase,
-    });
-  }
-
-  // 10. Unverified contract warning
-  if (!hasAbi && !hasSource) {
-    findings.push({
-      id: "unverified-source",
+      id: "metadata-mutable",
       severity: "Medium",
-      title: "Contract source code is not verified on public registries",
-      reason: "Neither Sourcify nor Blockscout returned verified source/ABI for this contract. Findings below rely on onchain storage slots, live calls, and bytecode selector heuristics.",
-      mechanism: "Source Verification",
-      source: "explorer_api",
+      title: "Token metadata is mutable",
+      reason: hasRealUpdateAuth
+        ? `Update authority ${input.updateAuthority} can modify the token name, symbol, logo, or offchain URI.`
+        : "Metadata account is marked mutable.",
+      mechanism: "Metadata Controls",
+      source: "metadata_pda",
       confirmed: true,
-      evidence: evBase,
+      evidence: [
+        ...(hasRealUpdateAuth && input.updateAuthority
+          ? [{ label: `Update authority ${input.updateAuthority.slice(0, 6)}...${input.updateAuthority.slice(-4)}`, url: input.accountUrl(input.updateAuthority), kind: "address" as const }]
+          : []),
+        ...tokenEv,
+      ],
     });
+  } else if (input.metadataMutable === false) {
+    findings.push({
+      id: "metadata-immutable",
+      severity: "Informational",
+      title: "Token metadata is immutable",
+      reason: "Onchain metadata is locked (isMutable = false) and cannot be altered.",
+      mechanism: "Metadata Controls",
+      source: "metadata_pda",
+      confirmed: true,
+      evidence: tokenEv,
+    });
+  }
+
+  // 4. Token-2022 Extensions
+  for (const ext of input.extensions) {
+    if (ext.extension === "tokenMetadata" || ext.extension === "metadataPointer" || ext.extension === "confidentialTransferFeeConfig") {
+      continue;
+    }
+    findings.push({
+      id: `token2022-${ext.extension}`,
+      severity: ext.risk,
+      title: `Token-2022 extension: ${ext.extension}`,
+      reason: ext.summary,
+      mechanism: "Token-2022 Extensions",
+      source: "token_2022_extension",
+      confirmed: true,
+      evidence: tokenEv,
+    });
+  }
+
+  // 5. Program upgradeability
+  for (const prog of input.programUpgradeability) {
+    if (prog.upgradeable === true) {
+      findings.push({
+        id: `program-upgradeable-${prog.programId.slice(0, 8)}`,
+        severity: "High",
+        title: `${prog.label} is upgradeable`,
+        reason: `Program ${prog.programId} has an active BPF Loader upgrade authority (${prog.upgradeAuthority}). Program logic can be changed without deploying a new mint.`,
+        mechanism: "Program Upgradeability",
+        source: "program_loader",
+        confirmed: true,
+        evidence: [
+          { label: `Inspect ${prog.label}`, url: prog.explorerUrl, kind: "implementation" },
+          ...(prog.upgradeAuthority
+            ? [{ label: "Upgrade authority", url: input.accountUrl(prog.upgradeAuthority), kind: "address" as const }]
+            : []),
+        ],
+      });
+    }
+  }
+
+  // 6. Pump.fun bonding curve status
+  if (input.pumpFun?.isPumpFun) {
+    findings.push({
+      id: input.pumpFun.complete ? "pumpfun-graduated" : "pumpfun-bonding-curve",
+      severity: input.pumpFun.complete ? "Informational" : "Medium",
+      title: input.pumpFun.complete
+        ? "Pump.fun bonding curve graduated"
+        : "Active Pump.fun bonding curve (not yet graduated)",
+      reason: input.pumpFun.complete
+        ? "Onchain Pump.fun bonding curve PDA shows complete = true; liquidity has migrated to an AMM pool."
+        : "Token is still trading on the Pump.fun bonding curve PDA and has not graduated to Raydium/PumpSwap AMM liquidity.",
+      mechanism: "Launchpad & Liquidity",
+      source: "bonding_curve_pda",
+      confirmed: true,
+      evidence: [
+        ...(input.pumpFun.bondingCurveAddress
+          ? [{ label: "Bonding curve PDA", url: input.accountUrl(input.pumpFun.bondingCurveAddress), kind: "address" as const }]
+          : []),
+        ...tokenEv,
+      ],
+    });
+  }
+
+  // 7. LP Burned / Locked
+  if (input.lpStatus?.determined && input.lpStatus.lockedOrBurnedPct !== null) {
+    const pct = input.lpStatus.lockedOrBurnedPct;
+    if (pct >= 95) {
+      findings.push({
+        id: "lp-locked-burned",
+        severity: "Informational",
+        title: `Liquidity pool LP tokens appear locked or burned (${pct.toFixed(1)}%)`,
+        reason: input.lpStatus.note,
+        mechanism: "Liquidity Security",
+        source: "explorer_api",
+        confirmed: true,
+        evidence: tokenEv,
+      });
+    } else if (pct < 50) {
+      findings.push({
+        id: "lp-unlocked",
+        severity: "Medium",
+        title: `Low verifiable LP lock/burn ratio (${pct.toFixed(1)}%)`,
+        reason: input.lpStatus.note,
+        mechanism: "Liquidity Security",
+        source: "explorer_api",
+        confirmed: true,
+        evidence: tokenEv,
+      });
+    } else {
+      findings.push({
+        id: "lp-partially-locked",
+        severity: "Low",
+        title: `Partial LP lock/burn ratio (${pct.toFixed(1)}%)`,
+        reason: input.lpStatus.note,
+        mechanism: "Liquidity Security",
+        source: "explorer_api",
+        confirmed: true,
+        evidence: tokenEv,
+      });
+    }
   }
 
   findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
@@ -344,216 +447,509 @@ export function analyzeAbiAndSource(
 
 export async function analyzeToken(
   rawAddress: string,
-  chainKey: ChainKey = "mainnet"
+  chainKey: ChainKey = "solana"
 ): Promise<TokenReport> {
   const trimmed = rawAddress.trim();
-  if (!isAddress(trimmed)) {
+  if (!isValidSolanaAddress(trimmed)) {
     throw new AnalysisError(
       400,
       "INVALID_ADDRESS",
-      "Enter a valid 42-character EVM token address (0x...)."
+      "Enter a valid Solana SPL token mint address (32–44 character base58 public key)."
     );
   }
 
-  const address = getAddress(trimmed) as Address;
+  const mintAddress = normalizeSolanaAddress(trimmed);
   const chain = CHAINS[chainKey];
 
-  return cached(`report:${chainKey}:${address}`, 45_000, async () => {
-    const client = getClient(chainKey);
-
-    const [latestBlockBig, bytecode] = await Promise.all([
-      client.getBlockNumber(),
-      client.getBytecode({ address }),
+  return cached(`report:${chainKey}:${mintAddress}`, 45_000, async () => {
+    const [metadataPda, bondingCurvePda] = await Promise.all([
+      deriveMetaplexMetadataPda(mintAddress),
+      derivePumpFunBondingCurvePda(mintAddress),
     ]);
 
-    const latestBlock = Number(latestBlockBig);
-    if (!bytecode || bytecode === "0x") {
+    // Parallel core onchain + market/indexed reads
+    const [mintAccRes, slotRes, metaAccRes, bcAccRes, dexMarket, jupToken, rugCheck] = await Promise.all([
+      solanaRpcCall<{
+        value: {
+          owner: string;
+          executable: boolean;
+          data: {
+            program?: string;
+            parsed?: {
+              type?: string;
+              info?: {
+                decimals: number;
+                supply: string;
+                isInitialized: boolean;
+                mintAuthority: string | null;
+                freezeAuthority: string | null;
+                extensions?: RawToken2022Extension[];
+              };
+            };
+          };
+        } | null;
+      }>(chainKey, "getAccountInfo", [mintAddress, { encoding: "jsonParsed" }]),
+      solanaRpcCall<number>(chainKey, "getSlot", []),
+      solanaRpcCall<{ value: { data: [string, string] } | null }>(chainKey, "getAccountInfo", [
+        metadataPda,
+        { encoding: "base64" },
+      ]),
+      solanaRpcCall<{ value: { owner: string; data: [string, string] } | null }>(chainKey, "getAccountInfo", [
+        bondingCurvePda,
+        { encoding: "base64" },
+      ]),
+      fetchDexScreenerToken(chainKey, mintAddress),
+      chainKey === "solana" ? fetchJupiterToken(mintAddress) : Promise.resolve(null),
+      chainKey === "solana" ? fetchRugCheckReport(mintAddress) : Promise.resolve(null),
+    ]);
+
+    if (mintAccRes.error && !mintAccRes.result) {
+      throw new AnalysisError(502, "RPC_ERROR", `Solana RPC could not read account: ${mintAccRes.error}`);
+    }
+
+    const mintAccount = mintAccRes.result?.value;
+    if (!mintAccount) {
       throw new AnalysisError(
         404,
-        "NOT_A_CONTRACT",
-        `No contract bytecode exists at ${address} on ${chain.name}. This appears to be an externally owned wallet (EOA) or an unused address.`
+        "ACCOUNT_NOT_FOUND",
+        `No account exists at ${mintAddress} on ${chain.name}.`
       );
     }
 
-    // Parallel onchain reads + storage slots + external providers
-    const [
-      nameRead,
-      symbolRead,
-      decimalsRead,
-      totalSupplyRead,
-      ownerRead,
-      getOwnerRead,
-      adminRead,
-      pausedRead,
-      implSlot,
-      adminSlot,
-      beaconSlot,
-      uupsSlot,
-      sourcify,
-      bsToken,
-      bsContract,
-      dexMarket,
-    ] = await Promise.all([
-      safeReadContract<string>(client, address, "name"),
-      safeReadContract<string>(client, address, "symbol"),
-      safeReadContract<number>(client, address, "decimals"),
-      safeReadContract<bigint>(client, address, "totalSupply"),
-      safeReadContract<Address>(client, address, "owner"),
-      safeReadContract<Address>(client, address, "getOwner"),
-      safeReadContract<Address>(client, address, "admin"),
-      safeReadContract<boolean>(client, address, "paused"),
-      client.getStorageAt({ address, slot: EIP1967_IMPLEMENTATION_SLOT }).catch(() => null),
-      client.getStorageAt({ address, slot: EIP1967_ADMIN_SLOT }).catch(() => null),
-      client.getStorageAt({ address, slot: EIP1967_BEACON_SLOT }).catch(() => null),
-      client.getStorageAt({ address, slot: EIP1822_UUPS_SLOT }).catch(() => null),
-      fetchSourcifyContract(chainKey, address),
-      fetchBlockscoutToken(chainKey, address),
-      fetchBlockscoutContract(chainKey, address),
-      fetchDexScreenerToken(chainKey, address),
-    ]);
+    const ownerProgram = mintAccount.owner;
+    const isSpl = ownerProgram === TOKEN_PROGRAM_ID;
+    const isToken2022 = ownerProgram === TOKEN_2022_PROGRAM_ID;
+    const parsedType = mintAccount.data?.parsed?.type;
+    const mintInfo = mintAccount.data?.parsed?.info;
 
-    // Validate that it behaves like an ERC-20 token
-    const decimals =
-      typeof decimalsRead === "number"
-        ? decimalsRead
-        : bsToken?.decimals
-          ? Number(bsToken.decimals)
-          : 18;
-    const totalSupplyBig =
-      typeof totalSupplyRead === "bigint"
-        ? totalSupplyRead
-        : bsToken?.total_supply
-          ? BigInt(bsToken.total_supply)
-          : null;
-
-    if (totalSupplyBig === null && !nameRead && !symbolRead && !bsToken?.symbol) {
+    if ((!isSpl && !isToken2022) || parsedType !== "mint" || !mintInfo) {
       throw new AnalysisError(
-        422,
-        "NOT_ERC20",
-        `Contract at ${address} on ${chain.name} does not expose standard ERC-20 metadata (name, symbol, totalSupply).`
+        400,
+        "NOT_A_MINT",
+        `This address is not an SPL or Token-2022 token mint (account owner: ${ownerProgram}, type: ${parsedType || "non-mint"}).`,
       );
     }
 
-    const totalSupply = totalSupplyBig ?? 0n;
-    const totalSupplyFormatted = Number(formatUnits(totalSupply, decimals));
-    const name = nameRead || bsToken?.name || "Unknown Token";
-    const symbol = symbolRead || bsToken?.symbol || "UNKNOWN";
+    const tokenProgram: "spl-token" | "token-2022" = isToken2022 ? "token-2022" : "spl-token";
+    const decimals = Number(mintInfo.decimals || 0);
+    const totalSupplyRaw = String(mintInfo.supply || "0");
+    const totalSupplyFormatted = Number(totalSupplyRaw) / Math.pow(10, decimals);
+    const mintAuthority = mintInfo.mintAuthority || null;
+    const freezeAuthority = mintInfo.freezeAuthority || null;
+    const rawExtensions = Array.isArray(mintInfo.extensions) ? mintInfo.extensions : [];
+    const token2022Extensions = parseToken2022Extensions(rawExtensions);
 
-    // Proxy resolution
-    const minimalImpl = detectMinimalProxyEip1167(bytecode);
-    const slotImpl = extractAddressFromSlot(implSlot) || extractAddressFromSlot(uupsSlot);
-    const slotAdmin = extractAddressFromSlot(adminSlot);
-    const slotBeacon = extractAddressFromSlot(beaconSlot);
-    const sourcifyImpl = sourcify?.proxyResolution?.implementations?.[0]?.address
-      ? getAddress(sourcify.proxyResolution.implementations[0].address)
-      : null;
-    const bsImpl = bsContract?.implementations?.[0]?.address_hash || bsContract?.implementations?.[0]?.address || null;
+    // Inline Token-2022 metadata extension (if present)
+    const inlineMeta = rawExtensions.find((e) => e.extension === "tokenMetadata")?.state as
+      | { name?: string; symbol?: string; uri?: string; updateAuthority?: string }
+      | undefined;
 
-    const implementationAddress = slotImpl || minimalImpl || sourcifyImpl || (bsImpl ? getAddress(bsImpl) : null);
-    const isProxy = Boolean(
-      implementationAddress ||
-        slotBeacon ||
-        sourcify?.proxyResolution?.isProxy ||
-        bsContract?.proxy_type
+    // Onchain Metaplex Metadata PDA
+    const metaB64 = metaAccRes.result?.value?.data?.[0];
+    const metaplex = metaB64 ? parseMetaplexMetadataAccount(Buffer.from(metaB64, "base64")) : null;
+
+    const metadataUri = metaplex?.uri || inlineMeta?.uri || rugCheck?.tokenMeta?.uri || null;
+    const offchainMeta = metadataUri ? await fetchOffchainMetadataJson(metadataUri) : null;
+
+    const name =
+      metaplex?.name ||
+      inlineMeta?.name ||
+      jupToken?.name ||
+      rugCheck?.tokenMeta?.name ||
+      offchainMeta?.name ||
+      "Unknown SPL Token";
+    const symbol =
+      metaplex?.symbol ||
+      inlineMeta?.symbol ||
+      jupToken?.symbol ||
+      rugCheck?.tokenMeta?.symbol ||
+      offchainMeta?.symbol ||
+      "SPL";
+    const imageUrl =
+      offchainMeta?.image ||
+      jupToken?.icon ||
+      dexMarket?.imageUrl ||
+      null;
+
+    const updateAuthority =
+      metaplex?.updateAuthority ||
+      inlineMeta?.updateAuthority ||
+      rugCheck?.tokenMeta?.updateAuthority ||
+      null;
+    const metadataMutable: boolean | null =
+      metaplex !== null
+        ? metaplex.isMutable
+        : inlineMeta
+          ? Boolean(inlineMeta.updateAuthority)
+          : typeof rugCheck?.tokenMeta?.mutable === "boolean"
+            ? rugCheck.tokenMeta.mutable
+            : null;
+
+    // Pump.fun bonding curve check
+    let pumpFun: PumpFunStatus | null = null;
+    const bcVal = bcAccRes.result?.value;
+    if (bcVal?.data?.[0]) {
+      const parsedBc = parsePumpFunBondingCurve(Buffer.from(bcVal.data[0], "base64"));
+      if (parsedBc) {
+        pumpFun = {
+          isPumpFun: true,
+          bondingCurveAddress: bondingCurvePda,
+          complete: parsedBc.complete,
+          statusLabel: parsedBc.complete ? "Graduated to AMM" : "Active Bonding Curve",
+          virtualSolReserves: Number(parsedBc.virtualSolReserves) / 1e9,
+          realTokenReserves: Number(parsedBc.realTokenReserves) / Math.pow(10, decimals),
+        };
+      }
+    } else if (jupToken?.launchpad === "pump.fun") {
+      pumpFun = {
+        isPumpFun: true,
+        bondingCurveAddress: bondingCurvePda,
+        complete: null,
+        statusLabel: "Pump.fun Launchpad Token",
+        virtualSolReserves: null,
+        realTokenReserves: null,
+      };
+    }
+
+    // Program upgradeability inspection (transfer hook program if present)
+    const programUpgradeability: ProgramUpgradeabilityInfo[] = [];
+    const hookExt = rawExtensions.find((e) => e.extension === "transferHook");
+    const hookProgramId = typeof hookExt?.state?.programId === "string" ? hookExt.state.programId : null;
+    if (hookProgramId) {
+      const info = await inspectUpgradeableProgram(chainKey, hookProgramId);
+      programUpgradeability.push({
+        programId: hookProgramId,
+        label: "Token-2022 Transfer Hook Program",
+        upgradeable: info.upgradeable,
+        upgradeAuthority: info.upgradeAuthority,
+        explorerUrl: explorerAddressUrl(chain, hookProgramId),
+      });
+    }
+
+    // Pricing: Jupiter reliable aggregated price first on Solana mainnet, DexScreener major-quote fallback
+    let priceUsd: number | null = null;
+    let priceSource: TokenReport["overview"]["priceSource"] = "unavailable";
+    if (chainKey === "solana") {
+      const jupPrice = jupToken?.usdPrice ?? (await fetchJupiterPrice(mintAddress));
+      if (jupPrice !== null && Number.isFinite(jupPrice) && jupPrice > 0) {
+        priceUsd = jupPrice;
+        priceSource = "jupiter";
+      }
+    }
+    if (priceUsd === null && dexMarket?.priceUsd !== null && dexMarket?.priceUsd !== undefined) {
+      priceUsd = dexMarket.priceUsd;
+      priceSource = "dexscreener";
+    }
+
+    const marketCapUsd =
+      dexMarket?.marketCapUsd ??
+      jupToken?.mcap ??
+      (priceUsd !== null && totalSupplyFormatted > 0 ? priceUsd * totalSupplyFormatted : null);
+    const fdvUsd =
+      dexMarket?.fdvUsd ??
+      jupToken?.fdv ??
+      (priceUsd !== null && totalSupplyFormatted > 0 ? priceUsd * totalSupplyFormatted : null);
+
+    // LP Lock / Burn status from RugCheck markets (Raydium, Pump.fun, Meteora, Orca)
+    let lpStatus: LpLockSummary | null = null;
+    const rcMarkets = (rugCheck?.markets || []).filter(
+      (m) => m.lp && typeof m.lp.lpLockedPct === "number"
     );
+    if (rcMarkets.length > 0) {
+      const topMarket = rcMarkets[0];
+      const maxLockedPct = Math.max(...rcMarkets.map((m) => Number(m.lp?.lpLockedPct || 0)));
+      const totalLockedUsd = rcMarkets.reduce((s, m) => s + Number(m.lp?.lpLockedUSD || 0), 0);
+      lpStatus = {
+        determined: true,
+        lockedOrBurnedPct: Math.min(100, Math.max(0, maxLockedPct)),
+        lockedUsd: totalLockedUsd > 0 ? totalLockedUsd : null,
+        poolsChecked: rcMarkets.length,
+        note: `Checked ${rcMarkets.length} indexed pool${rcMarkets.length === 1 ? "" : "s"} (primary: ${topMarket.marketType || "DEX"}) via RugCheck. Highest verified LP lock/burn share is ${maxLockedPct.toFixed(1)}%.`,
+      };
+    } else {
+      lpStatus = {
+        determined: false,
+        lockedOrBurnedPct: null,
+        lockedUsd: null,
+        poolsChecked: 0,
+        note: "LP token burn/lock ratio could not be deterministically verified for this mint’s pools from public indexers.",
+      };
+    }
 
-    const proxyType = minimalImpl
-      ? "EIP-1167 Minimal Proxy"
-      : slotBeacon
-        ? "EIP-1967 Beacon Proxy"
-        : extractAddressFromSlot(uupsSlot)
-          ? "EIP-1822 UUPS Proxy"
-          : slotImpl || sourcify?.proxyResolution?.isProxy
-            ? sourcify?.proxyResolution?.proxyType || "EIP-1967 Proxy"
-            : bsContract?.proxy_type || null;
+    const pools = dexMarket?.pools || [];
+    const totalLiquidityUsd =
+      dexMarket?.liquidityUsd ??
+      (pools.length ? pools.reduce((s, p) => s + (p.liquidityUsd || 0), 0) : null);
 
-    // Fetch implementation Sourcify/Blockscout metadata & bytecode if proxy
-    const [implSourcify, implBsContract, implBytecode] = implementationAddress
-      ? await Promise.all([
-          fetchSourcifyContract(chainKey, implementationAddress),
-          fetchBlockscoutContract(chainKey, implementationAddress),
-          client.getBytecode({ address: implementationAddress as Address }).catch(() => null),
-        ])
-      : [null, null, null];
-
-    const proxy: ProxyInfo = {
-      isProxy,
-      proxyType,
-      implementationAddress,
-      adminAddress: slotAdmin,
-      beaconAddress: slotBeacon,
-      implementationVerified: Boolean(implSourcify?.match || implBsContract?.is_verified),
+    const liquidity: LiquiditySummary = {
+      totalLiquidityUsd,
+      poolCount: pools.length,
+      pools,
+      liquidityChange24hPct:
+        typeof jupToken?.stats24h?.liquidityChange === "number"
+          ? jupToken.stats24h.liquidityChange
+          : null,
+      lpStatus,
+      dataSource: pools.length ? "dexscreener" : "unavailable",
+      lpHistoryNote: pools.length
+        ? `Sum of ${pools.length} unique DexScreener pool${pools.length === 1 ? "" : "s"} that include this token, counted once per pool address.${dexMarket?.truncated ? " DexScreener returned a full page of 30 pairs, so additional smaller pools may be omitted." : ""}`
+        : "No indexed DEX liquidity pools were found for this mint on Solana.",
     };
 
-    // Owner analysis
-    const rawOwner = ownerRead || getOwnerRead || adminRead || slotAdmin || null;
-    let ownerAddress: string | null = null;
-    let ownerType: TokenReport["overview"]["ownerType"] = "unknown";
-    if (rawOwner) {
-      const checked = getAddress(rawOwner);
-      ownerAddress = checked;
-      if (checked === zeroAddress) {
-        ownerType = "renounced";
-      } else {
-        const ownerCode = await client.getBytecode({ address: checked as Address }).catch(() => null);
-        ownerType = ownerCode && ownerCode !== "0x" ? "contract" : "eoa";
+    const lpAddressSet = new Set<string>(pools.map((p) => p.pairAddress));
+    if (rugCheck?.markets) {
+      for (const m of rugCheck.markets) {
+        if (m.pubkey) lpAddressSet.add(m.pubkey);
       }
     }
 
-    // Verification status & merged ABI/source
-    const verifiedMatch = sourcify?.match || (bsContract?.is_verified ? "exact_match" : bsContract?.is_partially_verified ? "match" : null);
-    const verificationStatus: TokenReport["overview"]["verificationStatus"] =
-      verifiedMatch === "exact_match"
-        ? "verified"
-        : verifiedMatch === "match"
-          ? "partial"
-          : "unverified";
-    const verificationSource = sourcify?.match
-      ? "Sourcify v2"
-      : bsContract?.is_verified || bsContract?.is_partially_verified
-        ? "Blockscout"
+    // Holders: try Solana RPC getTokenLargestAccounts + getMultipleAccounts first, fallback to RugCheck indexed topHolders
+    const largestRes = await solanaRpcCall<{
+      value: { address: string; amount: string; decimals: number; uiAmount: number | null; uiAmountString?: string }[];
+    }>(chainKey, "getTokenLargestAccounts", [mintAddress]);
+
+    let entries: HolderEntry[] = [];
+    let holderSource: HolderIntelligence["dataSource"] = "unavailable";
+    let holderScopeNote =
+      "Top holder accounts could not be fetched from public Solana RPC (rate limited) or public indexers. Configure SOLANA_RPC_URL for direct RPC holder queries.";
+
+    const largestList = largestRes.result?.value || [];
+    if (largestList.length > 0) {
+      const tokenAccAddrs = largestList.map((a) => a.address);
+      const multiRes = await solanaRpcCall<{
+        value: ({ data?: { parsed?: { info?: { owner?: string } } } } | null)[];
+      }>(chainKey, "getMultipleAccounts", [tokenAccAddrs, { encoding: "jsonParsed" }]);
+      const multiVals = multiRes.result?.value || [];
+
+      entries = largestList.map((item, idx) => {
+        const owner = multiVals[idx]?.data?.parsed?.info?.owner || item.address;
+        const balNum = item.uiAmount ?? Number(item.amount) / Math.pow(10, decimals);
+        const pct = totalSupplyFormatted > 0 ? (balNum / totalSupplyFormatted) * 100 : 0;
+        const { category, label } = classifySolanaHolder(
+          owner,
+          item.address,
+          lpAddressSet,
+          pumpFun?.bondingCurveAddress || null,
+          rugCheck?.knownAccounts
+        );
+        return {
+          address: owner,
+          tokenAccount: item.address,
+          balanceRaw: item.amount,
+          balanceFormatted: balNum,
+          percentage: pct,
+          category,
+          label,
+          isContract: category !== "eoa",
+          explorerUrl: explorerAddressUrl(chain, owner),
+        };
+      });
+      holderSource = "solana_rpc";
+      holderScopeNote =
+        "Top 20 token accounts queried directly via Solana RPC getTokenLargestAccounts and resolved to wallet owners via getMultipleAccounts. LP vaults, bonding curves, burn addresses, and known CEX/program accounts are excluded from concentration metrics.";
+    } else if (rugCheck?.topHolders && rugCheck.topHolders.length > 0) {
+      entries = rugCheck.topHolders.slice(0, 20).map((item) => {
+        const owner = item.owner || item.address;
+        const balNum = item.uiAmount ?? Number(item.amount) / Math.pow(10, decimals);
+        const pct = typeof item.pct === "number" ? item.pct : totalSupplyFormatted > 0 ? (balNum / totalSupplyFormatted) * 100 : 0;
+        const { category, label } = classifySolanaHolder(
+          owner,
+          item.address,
+          lpAddressSet,
+          pumpFun?.bondingCurveAddress || null,
+          rugCheck?.knownAccounts
+        );
+        return {
+          address: owner,
+          tokenAccount: item.address,
+          balanceRaw: String(item.amount),
+          balanceFormatted: balNum,
+          percentage: pct,
+          category,
+          label,
+          isContract: category !== "eoa",
+          explorerUrl: explorerAddressUrl(chain, owner),
+        };
+      });
+      holderSource = "rugcheck_indexed";
+      holderScopeNote =
+        "Public Solana RPC rate-limited getTokenLargestAccounts; top 20 holders are loaded from RugCheck’s indexed snapshot. LP vaults, bonding curves, burn addresses, and known CEX/program accounts are excluded from concentration metrics.";
+    }
+
+    entries.sort((a, b) => b.percentage - a.percentage);
+    const eoaHolders = entries.filter((e) => e.category === "eoa");
+    const excludedHolders = entries.filter((e) => e.category !== "eoa");
+    const conc = concentrationFromHolders(entries);
+
+    const totalIdentifiableHolders =
+      typeof jupToken?.holderCount === "number" && jupToken.holderCount > 0
+        ? jupToken.holderCount
+        : typeof rugCheck?.totalHolders === "number" && rugCheck.totalHolders > 0
+          ? rugCheck.totalHolders
+          : null;
+
+    const holders: HolderIntelligence = {
+      totalIdentifiableHolders,
+      dataSource: holderSource,
+      dataScopeNote: holderScopeNote,
+      top10ConcentrationPct: conc.top10ConcentrationPct,
+      top20ConcentrationPct: conc.top20ConcentrationPct,
+      excludedBurnPct: conc.excludedBurnPct,
+      excludedLpPct: conc.excludedLpPct,
+      excludedInfrastructurePct: conc.excludedInfrastructurePct,
+      holders: eoaHolders,
+      excludedHolders,
+      holderChange24hPct:
+        typeof jupToken?.stats24h?.holderChange === "number" ? jupToken.stats24h.holderChange : null,
+      historicalChangesNote:
+        typeof jupToken?.stats24h?.holderChange === "number"
+          ? `24h holder count change is ${jupToken.stats24h.holderChange >= 0 ? "+" : ""}${jupToken.stats24h.holderChange.toFixed(2)}% via Jupiter token telemetry.`
+          : "Historical holder time-series is unavailable from public Solana RPC without a dedicated archive indexer.",
+    };
+
+    // Activity: getSignaturesForAddress + getTransaction (jsonParsed)
+    const sigsRes = await solanaRpcCall<
+      { signature: string; slot: number; blockTime: number | null; err: unknown }[]
+    >(chainKey, "getSignaturesForAddress", [mintAddress, { limit: 20 }]);
+    const sigs = (sigsRes.result || []).filter((s) => !s.err).slice(0, 10);
+
+    const transfers: ActivityTransfer[] = [];
+    const activeWallets = new Set<string>();
+    const txResults = await Promise.all(
+      sigs.slice(0, 6).map((s) =>
+        solanaRpcCall<{
+          slot: number;
+          blockTime: number | null;
+          meta?: {
+            preTokenBalances?: { owner?: string; mint: string; uiTokenAmount: { uiAmount: number | null; amount: string } }[];
+            postTokenBalances?: { owner?: string; mint: string; uiTokenAmount: { uiAmount: number | null; amount: string } }[];
+          };
+        }>(chainKey, "getTransaction", [
+          s.signature,
+          { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 },
+        ])
+      )
+    );
+
+    for (let i = 0; i < txResults.length; i++) {
+      const tx = txResults[i].result;
+      const sig = sigs[i];
+      if (!tx?.meta) continue;
+      const pre = (tx.meta.preTokenBalances || []).filter((b) => b.mint === mintAddress);
+      const post = (tx.meta.postTokenBalances || []).filter((b) => b.mint === mintAddress);
+      const otherMints = new Set(
+        [...(tx.meta.preTokenBalances || []), ...(tx.meta.postTokenBalances || [])]
+          .map((b) => b.mint)
+          .filter((m) => m !== mintAddress)
+      );
+      const isSwap = otherMints.size > 0;
+
+      const deltaByOwner = new Map<string, number>();
+      for (const b of pre) {
+        if (!b.owner) continue;
+        deltaByOwner.set(b.owner, (deltaByOwner.get(b.owner) || 0) - (b.uiTokenAmount.uiAmount || 0));
+      }
+      for (const b of post) {
+        if (!b.owner) continue;
+        deltaByOwner.set(b.owner, (deltaByOwner.get(b.owner) || 0) + (b.uiTokenAmount.uiAmount || 0));
+      }
+
+      let topSender = "";
+      let topSent = 0;
+      let topReceiver = "";
+      let topRecv = 0;
+      for (const [owner, delta] of deltaByOwner.entries()) {
+        if (Math.abs(delta) > 0) activeWallets.add(owner);
+        if (delta < -topSent) {
+          topSent = -delta;
+          topSender = owner;
+        }
+        if (delta > topRecv) {
+          topRecv = delta;
+          topReceiver = owner;
+        }
+      }
+
+      const amount = Math.max(topSent, topRecv);
+      if (amount > 0) {
+        const pct = totalSupplyFormatted > 0 ? (amount / totalSupplyFormatted) * 100 : null;
+        const usdVal = priceUsd !== null ? amount * priceUsd : null;
+        const isLarge = (pct !== null && pct >= 1) || (usdVal !== null && usdVal >= 10_000);
+        transfers.push({
+          txHash: sig.signature,
+          blockNumber: tx.slot || sig.slot,
+          timestamp: tx.blockTime ?? sig.blockTime,
+          from: topSender || "Mint / Pool",
+          to: topReceiver || "Burn / Pool",
+          kind: isSwap ? "swap" : "transfer",
+          amountRaw: Math.round(amount * Math.pow(10, Math.min(decimals, 6))).toString(),
+          amountFormatted: amount,
+          usdValue: usdVal,
+          isLarge,
+          percentOfSupply: pct,
+          explorerUrl: explorerTxUrl(chain, sig.signature),
+        });
+      }
+    }
+
+    // Activity buckets
+    const buckets: ActivityBucket[] = [];
+    if (transfers.length > 0) {
+      const grouped = new Map<string, { transfers: number; volumeTokens: number }>();
+      for (const t of transfers) {
+        const label = t.timestamp
+          ? new Date(t.timestamp * 1000).toISOString().slice(11, 16) + " UTC"
+          : `Slot ${t.blockNumber}`;
+        const cur = grouped.get(label) || { transfers: 0, volumeTokens: 0 };
+        cur.transfers += 1;
+        cur.volumeTokens += t.amountFormatted;
+        grouped.set(label, cur);
+      }
+      for (const [label, v] of grouped.entries()) {
+        buckets.push({ label, transfers: v.transfers, volumeTokens: v.volumeTokens });
+      }
+    }
+
+    const volume24hUsd =
+      dexMarket?.volume24hUsd ??
+      (jupToken?.stats24h
+        ? Number(jupToken.stats24h.buyVolume || 0) + Number(jupToken.stats24h.sellVolume || 0) || null
+        : null);
+    const txns24h = pools.length
+      ? pools.reduce((s, p) => s + (p.txns24hBuys || 0) + (p.txns24hSells || 0), 0)
+      : jupToken?.stats24h
+        ? Number(jupToken.stats24h.numBuys || 0) + Number(jupToken.stats24h.numSells || 0) || null
         : null;
 
-    const abiNames = new Set<string>();
-    for (const item of [
-      ...(sourcify?.abi || []),
-      ...(bsContract?.abi || []),
-      ...(implSourcify?.abi || []),
-      ...(implBsContract?.abi || []),
-    ]) {
-      if (item.type === "function" && item.name) abiNames.add(item.name);
-    }
+    const activity: ActivitySummary = {
+      recentTransfers: transfers,
+      largeTransferCount: transfers.filter((t) => t.isLarge).length,
+      activeWalletsCount: activeWallets.size,
+      volume24hUsd,
+      txns24h,
+      buckets,
+      dataSource: transfers.length > 0 ? "solana_rpc" : "unavailable",
+      note: transfers.length > 0
+        ? `Parsed ${transfers.length} recent onchain token movements from Solana RPC transaction balance deltas.`
+        : "No recent parsed token movements were returned by the public RPC for this mint.",
+    };
 
-    const sourceParts: string[] = [];
-    if (sourcify?.sources) {
-      for (const s of Object.values(sourcify.sources)) sourceParts.push(s.content || "");
-    }
-    if (implSourcify?.sources) {
-      for (const s of Object.values(implSourcify.sources)) sourceParts.push(s.content || "");
-    }
-    if (bsContract?.source_code) sourceParts.push(bsContract.source_code);
-    if (implBsContract?.source_code) sourceParts.push(implBsContract.source_code);
-    const sourceCombined = sourceParts.join("\n");
-
-    const selectors = [
-      ...scanBytecodeSelectors(bytecode),
-      ...(implBytecode ? scanBytecodeSelectors(implBytecode) : []),
-    ];
-
-    const contractUrl = explorerAddressUrl(chain, address);
-    const implUrl = implementationAddress ? explorerAddressUrl(chain, implementationAddress) : null;
-
-    const findings = analyzeAbiAndSource(
-      abiNames,
-      sourceCombined,
-      selectors,
-      contractUrl,
-      implUrl,
-      ownerAddress,
-      ownerType,
-      pausedRead,
-      proxy
-    );
+    // Security findings & verification checklist
+    const tokenExplorerUrl = explorerTokenUrl(chain, mintAddress);
+    const findings = evaluateSolanaSecurityFindings({
+      mintAddress,
+      tokenExplorerUrl,
+      accountUrl: (addr) => explorerAddressUrl(chain, addr),
+      tokenProgram,
+      mintAuthority,
+      freezeAuthority,
+      metadataMutable,
+      updateAuthority,
+      extensions: token2022Extensions,
+      programUpgradeability,
+      pumpFun,
+      lpStatus,
+    });
 
     const severityCounts: Record<Severity, number> = {
       Critical: 0,
@@ -564,400 +960,109 @@ export async function analyzeToken(
     };
     for (const f of findings) severityCounts[f.severity]++;
 
-    // Price & Liquidity
-    const priceUsd =
-      dexMarket?.priceUsd ??
-      (bsToken?.exchange_rate ? Number(bsToken.exchange_rate) : null);
-    const marketCapUsd =
-      dexMarket?.marketCapUsd ??
-      (bsToken?.circulating_market_cap ? Number(bsToken.circulating_market_cap) : null) ??
-      (priceUsd !== null && totalSupplyFormatted > 0 ? priceUsd * totalSupplyFormatted : null);
-    const fdvUsd =
-      dexMarket?.fdvUsd ??
-      (priceUsd !== null && totalSupplyFormatted > 0 ? priceUsd * totalSupplyFormatted : null);
-
-    const pools = dexMarket?.pools || [];
-    const totalLiquidityUsd = dexMarket?.liquidityUsd ?? (pools.length
-      ? pools.reduce((sum, p) => sum + (p.liquidityUsd || 0), 0)
-      : null);
-
-    const liquidity: LiquiditySummary = {
-      totalLiquidityUsd,
-      poolCount: pools.length,
-      pools,
-      dataSource: pools.length ? "dexscreener" : "unavailable",
-      lpHistoryNote: pools.length
-        ? `Sum of ${pools.length} unique DexScreener pool${pools.length === 1 ? "" : "s"} that include this token, counted once per pool address.${dexMarket?.truncated ? " DexScreener returned a full page of 30 pairs, so additional smaller pools may be omitted." : ""} Historical LP mint/burn lock timelines require an LP-event indexer and are not fabricated.`
-        : "No indexed DEX liquidity pools were found for this token on Robinhood Chain.",
-    };
-
-    const lpAddressSet = new Set(pools.map((p) => p.pairAddress.toLowerCase()));
-
-    // Recent Transfers (Blockscout first if available, else RPC eth_getLogs)
-    const [bsHolders, bsTransfers] = await Promise.all([
-      fetchBlockscoutHolders(chainKey, address),
-      fetchBlockscoutTransfers(chainKey, address),
-    ]);
-
-    let transfers: ActivityTransfer[] = [];
-    let blockWindowStart: number | null = null;
-    let blockWindowEnd: number | null = latestBlock;
-    let activitySource: ActivitySummary["dataSource"] = "unavailable";
-    let activityNote = "";
-    const candidateWallets = new Set<string>();
-
-    if (bsTransfers && bsTransfers.length > 0) {
-      activitySource = "blockscout";
-      activityNote = `Showing the latest ${bsTransfers.length} indexed transfers from Blockscout.`;
-      transfers = bsTransfers.slice(0, 50).map((t) => {
-        const rawVal = BigInt(t.total?.value || "0");
-        const amt = Number(formatUnits(rawVal, decimals));
-        const pct = totalSupplyFormatted > 0 ? (amt / totalSupplyFormatted) * 100 : null;
-        const usdValue = priceUsd !== null ? amt * priceUsd : null;
-        const isLarge = (pct !== null && pct >= 0.5) || (usdValue !== null && usdValue >= 10_000);
-        const from = getAddress(t.from.hash);
-        const to = getAddress(t.to.hash);
-        candidateWallets.add(from);
-        candidateWallets.add(to);
-        const txHash = t.tx_hash || t.transaction_hash || "";
-        const blk = t.block_number || latestBlock;
-        return {
-          txHash,
-          blockNumber: blk,
-          timestamp: t.timestamp ? Math.floor(Date.parse(t.timestamp) / 1000) : null,
-          from,
-          to,
-          amountRaw: rawVal.toString(),
-          amountFormatted: amt,
-          usdValue,
-          isLarge,
-          percentOfSupply: pct,
-          explorerTxUrl: explorerTxUrl(chain, txHash),
-          explorerBlockUrl: explorerBlockUrl(chain, blk),
-        };
-      });
-      blockWindowStart = Math.min(...transfers.map((t) => t.blockNumber));
-      blockWindowEnd = Math.max(...transfers.map((t) => t.blockNumber));
-    } else {
-      // Pull directly from Robinhood Chain RPC eth_getLogs (last 12,000 blocks)
-      const windowSize = 12_000;
-      const fromBlk = Math.max(0, latestBlock - windowSize);
-      blockWindowStart = fromBlk;
-      try {
-        const logs = await client.request({
-          method: "eth_getLogs",
-          params: [
-            {
-              address,
-              fromBlock: `0x${fromBlk.toString(16)}` as Hex,
-              toBlock: `0x${latestBlock.toString(16)}` as Hex,
-              topics: [EVENT_TOPICS.Transfer],
-            },
-          ],
-        });
-        activitySource = "rpc_logs";
-        const rawLogs = Array.isArray(logs) ? logs : [];
-        activityNote = `Pulled directly from Robinhood Chain RPC eth_getLogs across blocks ${fromBlk.toLocaleString()}–${latestBlock.toLocaleString()} (${rawLogs.length} Transfer events found).`;
-
-        const recentSlice = rawLogs.slice(-60).reverse();
-        for (const l of rawLogs.slice(-400)) {
-          if (l.topics?.[1] && l.topics?.[2]) {
-            const from = extractAddressFromSlot(l.topics[1] as Hex);
-            const to = extractAddressFromSlot(l.topics[2] as Hex);
-            if (from) candidateWallets.add(from);
-            if (to) candidateWallets.add(to);
-          }
-        }
-
-        transfers = recentSlice
-          .filter((l) => l.topics?.length >= 3 && l.transactionHash)
-          .map((l) => {
-            const from = extractAddressFromSlot(l.topics[1] as Hex) || zeroAddress;
-            const to = extractAddressFromSlot(l.topics[2] as Hex) || zeroAddress;
-            const rawVal = l.data && l.data !== "0x" ? BigInt(l.data) : 0n;
-            const amt = Number(formatUnits(rawVal, decimals));
-            const pct = totalSupplyFormatted > 0 ? (amt / totalSupplyFormatted) * 100 : null;
-            const usdValue = priceUsd !== null ? amt * priceUsd : null;
-            const isLarge = (pct !== null && pct >= 0.5) || (usdValue !== null && usdValue >= 10_000);
-            const blk = parseInt(l.blockNumber || "0x0", 16);
-            return {
-              txHash: l.transactionHash!,
-              blockNumber: blk,
-              timestamp: null,
-              from,
-              to,
-              amountRaw: rawVal.toString(),
-              amountFormatted: amt,
-              usdValue,
-              isLarge,
-              percentOfSupply: pct,
-              explorerTxUrl: explorerTxUrl(chain, l.transactionHash!),
-              explorerBlockUrl: explorerBlockUrl(chain, blk),
-            };
-          });
-      } catch {
-        activitySource = "unavailable";
-        activityNote = "RPC eth_getLogs request timed out or exceeded provider range for this token.";
-      }
-    }
-
-    // Build Activity Buckets for chart (6 buckets across transfer window)
-    const buckets: ActivityBucket[] = [];
-    if (transfers.length > 0) {
-      const sorted = [...transfers].sort((a, b) => a.blockNumber - b.blockNumber);
-      const minB = sorted[0].blockNumber;
-      const maxB = sorted[sorted.length - 1].blockNumber;
-      const span = Math.max(1, maxB - minB);
-      const count = Math.min(8, Math.max(4, Math.ceil(sorted.length / 4)));
-      for (let i = 0; i < count; i++) {
-        const bStart = minB + Math.floor((span * i) / count);
-        const bEnd = i === count - 1 ? maxB + 1 : minB + Math.floor((span * (i + 1)) / count);
-        const slice = sorted.filter((t) => t.blockNumber >= bStart && t.blockNumber < bEnd);
-        buckets.push({
-          label: `#${bStart.toLocaleString().slice(-6)}`,
-          transfers: slice.length,
-          volumeTokens: slice.reduce((s, t) => s + t.amountFormatted, 0),
-          largeTransfers: slice.filter((t) => t.isLarge).length,
-        });
-      }
-    }
-
-    const activeWalletSet = new Set<string>();
-    let totalVolumeTokens = 0;
-    for (const t of transfers) {
-      if (t.from !== zeroAddress) activeWalletSet.add(t.from.toLowerCase());
-      if (t.to !== zeroAddress) activeWalletSet.add(t.to.toLowerCase());
-      totalVolumeTokens += t.amountFormatted;
-    }
-
-    const activity: ActivitySummary = {
-      recentTransferCount: transfers.length,
-      activeWallets: activeWalletSet.size,
-      totalVolumeTokens,
-      totalVolumeUsd: priceUsd !== null ? totalVolumeTokens * priceUsd : null,
-      largeTransferCount: transfers.filter((t) => t.isLarge).length,
-      blockWindowStart,
-      blockWindowEnd,
-      transfers,
-      buckets,
-      dataSource: activitySource,
-      note: activityNote,
-    };
-
-    // Holder Intelligence
-    let holders: HolderIntelligence;
-    if (bsHolders && bsHolders.length > 0) {
-      const entries: HolderEntry[] = bsHolders.map((h) => {
-        const addr = getAddress(h.address.hash);
-        const bal = Number(formatUnits(BigInt(h.value || "0"), decimals));
-        const pct = totalSupplyFormatted > 0 ? (bal / totalSupplyFormatted) * 100 : 0;
-        const { category, label } = classifyHolderAddress(
-          addr,
-          lpAddressSet,
-          Boolean(h.address.is_contract),
-          h.address.name
-        );
-        return {
-          address: addr,
-          balanceRaw: h.value || "0",
-          balanceFormatted: bal,
-          percentage: pct,
-          category,
-          label,
-          isContract: Boolean(h.address.is_contract),
-          explorerUrl: explorerAddressUrl(chain, addr),
-        };
-      });
-
-      entries.sort((x, y) => y.balanceFormatted - x.balanceFormatted);
-      const eoaHolders = entries.filter((e) => e.category === "eoa");
-      const excluded = entries.filter((e) => e.category !== "eoa");
-      holders = {
-        totalIdentifiableHolders: Number(bsToken?.holders_count || bsToken?.holders || entries.length) || entries.length,
-        dataSource: "blockscout_indexed",
-        dataScopeNote: `Indexed holder table from ${chain.name} Blockscout API. Burn addresses, DEX LP pools, and smart-contract infrastructure wallets are excluded from concentration metrics.`,
-        ...(() => {
-          const c = concentrationFromHolders(entries);
-          return {
-            top10ConcentrationPct: c.top10ConcentrationPct ?? 0,
-            top20ConcentrationPct: c.top20ConcentrationPct ?? 0,
-            excludedBurnPct: c.excludedBurnPct,
-            excludedLpPct: c.excludedLpPct,
-            excludedInfrastructurePct: c.excludedInfrastructurePct,
-          };
-        })(),
-        holders: eoaHolders,
-        excludedHolders: excluded,
-        historicalChangesNote: "Historical holder-count time series is unavailable from the public Blockscout v2 endpoint.",
-      };
-    } else {
-      // Mainnet RPC fallback: query live balanceOf + getCode for active addresses + known LP/burn addresses
-      for (const lp of lpAddressSet) { if (isAddress(lp)) candidateWallets.add(getAddress(lp)); }
-      candidateWallets.add("0x000000000000000000000000000000000000dEaD");
-      const sampleList = [...candidateWallets].slice(0, 45);
-
-      const balances = await Promise.all(
-        sampleList.map(async (addr) => {
-          try {
-            const [bal, code] = await Promise.all([
-              client.readContract({
-                address,
-                abi: ERC20_ABI,
-                functionName: "balanceOf",
-                args: [addr as Address],
-              }),
-              client.getBytecode({ address: addr as Address }).catch(() => "0x"),
-            ]);
-            return { addr, bal: bal as bigint, isContract: Boolean(code && code !== "0x") };
-          } catch {
-            return null;
-          }
-        })
-      );
-
-      const nonZero = balances
-        .filter((x): x is { addr: string; bal: bigint; isContract: boolean } => Boolean(x && x.bal > 0n))
-        .sort((a, b) => (b.bal > a.bal ? 1 : b.bal < a.bal ? -1 : 0));
-
-      const entries: HolderEntry[] = nonZero.map((x) => {
-        const balNum = Number(formatUnits(x.bal, decimals));
-        const pct = totalSupplyFormatted > 0 ? (balNum / totalSupplyFormatted) * 100 : 0;
-        const { category, label } = classifyHolderAddress(x.addr, lpAddressSet, x.isContract);
-        return {
-          address: x.addr,
-          balanceRaw: x.bal.toString(),
-          balanceFormatted: balNum,
-          percentage: pct,
-          category,
-          label,
-          isContract: x.isContract,
-          explorerUrl: explorerAddressUrl(chain, x.addr),
-        };
-      });
-
-      const eoaHolders = entries.filter((e) => e.category === "eoa");
-      const excluded = entries.filter((e) => e.category !== "eoa");
-
-      holders = {
-        totalIdentifiableHolders: entries.length || null,
-        dataSource: entries.length ? "rpc_active_sample" : "unavailable",
-        dataScopeNote:
-          "Mainnet Blockscout API is behind Cloudflare bot protection for server requests. PROOF queried live onchain balanceOf() and bytecode classification for active wallets observed in recent blocks plus known DEX pools. Dormant historical holders outside this window are not included.",
-        ...concentrationFromHolders(entries),
-        holders: eoaHolders,
-        excludedHolders: excluded,
-        historicalChangesNote:
-          "Historical holder-count charts require an unobstructed full-chain holder indexer (unavailable on public Mainnet endpoints).",
-      };
-    }
-
-    // Confirmed vs Unverified checks
-    const confirmedChecks: VerificationItem[] = [
+    const verificationChecklist: VerificationItem[] = [
       {
-        check: "ERC-20 onchain metadata & total supply",
+        check: "SPL / Token-2022 Mint Account",
         status: "confirmed",
-        detail: `Read directly from ${chain.name} RPC at block #${latestBlock.toLocaleString()}.`,
-        source: "Robinhood Chain RPC",
+        detail: `Verified ${tokenProgram === "token-2022" ? "Token-2022" : "SPL Token"} mint on ${chain.name} (${decimals} decimals, supply ${totalSupplyFormatted.toLocaleString()}).`,
+        source: "Solana RPC",
       },
       {
-        check: "EIP-1967 / EIP-1822 / EIP-1167 proxy storage & bytecode inspection",
+        check: "Mint & Freeze Authorities",
         status: "confirmed",
-        detail: proxy.isProxy
-          ? `Proxy detected (${proxy.proxyType})${proxy.implementationAddress ? ` -> ${proxy.implementationAddress}` : ""}.`
-          : "No standard EIP-1967, EIP-1822, or EIP-1167 proxy slots populated.",
-        source: "Onchain storage slots",
+        detail: `Mint authority: ${mintAuthority ? "active" : "revoked"} · Freeze authority: ${freezeAuthority ? "active" : "revoked"}.`,
+        source: "Solana RPC",
       },
       {
-        check: "Bytecode 4-byte selector scan",
+        check: "Onchain Metadata & Mutability",
+        status: metaplex || inlineMeta ? "confirmed" : "unavailable",
+        detail: metaplex
+          ? `Metaplex PDA read onchain (mutable: ${metaplex.isMutable ? "yes" : "no"}).${metaplex.updateAuthority ? ` Update authority: ${metaplex.updateAuthority}.` : ""}`
+          : inlineMeta
+            ? "Token-2022 inline metadata extension read onchain."
+            : "No onchain Metaplex or Token-2022 metadata account found; name/symbol may come from market indexers.",
+        source: metaplex ? "Metaplex PDA" : inlineMeta ? "Token-2022" : undefined,
+      },
+      {
+        check: "Token-2022 Extensions",
         status: "confirmed",
-        detail: `Scanned ${Math.floor((bytecode.length - 2) / 2).toLocaleString()} bytes of deployed runtime bytecode for privileged function selectors.`,
-        source: "eth_getCode",
+        detail:
+          tokenProgram === "token-2022"
+            ? token2022Extensions.length
+              ? `Inspected ${token2022Extensions.length} Token-2022 extension${token2022Extensions.length === 1 ? "" : "s"} directly from parsed mint data.`
+              : "Token-2022 mint has no active extensions."
+            : "Standard SPL Token Program (Token-2022 extensions do not apply).",
+        source: "Solana RPC",
+      },
+      {
+        check: "LP Lock / Burn Verification",
+        status: lpStatus?.determined ? "confirmed" : "unavailable",
+        detail: lpStatus?.note || "LP lock/burn status unavailable.",
+        source: lpStatus?.determined ? "RugCheck" : undefined,
+      },
+      {
+        check: "Top Holders & Concentration",
+        status: holderSource !== "unavailable" ? "confirmed" : "unavailable",
+        detail: holderScopeNote,
+        source: holderSource === "solana_rpc" ? "Solana RPC" : holderSource === "rugcheck_indexed" ? "RugCheck" : undefined,
+      },
+      {
+        check: "Total Holder Count",
+        status: totalIdentifiableHolders !== null ? "confirmed" : "unavailable",
+        detail:
+          totalIdentifiableHolders !== null
+            ? `${totalIdentifiableHolders.toLocaleString()} indexed holders.`
+            : "Total holder count is unavailable from public RPC for this mint.",
+        source: jupToken?.holderCount ? "Jupiter" : rugCheck?.totalHolders ? "RugCheck" : undefined,
       },
     ];
 
-    if (verificationSource) {
-      confirmedChecks.push({
-        check: "Verified smart contract ABI & source code",
-        status: "confirmed",
-        detail: `Matched via ${verificationSource} (${verificationStatus}). Analyzed ${abiNames.size} ABI functions.`,
-        source: verificationSource,
-      });
-    }
-
-    if (pools.length > 0) {
-      confirmedChecks.push({
-        check: "DEX liquidity pools & live pricing",
-        status: "confirmed",
-        detail: `Found ${pools.length} indexed pool${pools.length === 1 ? "" : "s"} on Robinhood Chain via DexScreener.`,
-        source: "DexScreener",
-      });
-    }
-
-    const unverifiedChecks: VerificationItem[] = [];
-    if (!verificationSource) {
-      unverifiedChecks.push({
-        check: "Full source-level security audit",
-        status: "unavailable",
-        detail: "Verified source code was not returned by Sourcify or Blockscout; hidden internal modifiers or non-standard selectors could not be audited.",
-      });
-    }
-    if (holders.dataSource !== "blockscout_indexed") {
-      unverifiedChecks.push({
-        check: "Complete all-time holder registry",
-        status: "unavailable",
-        detail: "Mainnet Blockscout API blocks automated server queries (Cloudflare 403). Holder table reflects active wallets from recent blocks verified onchain via balanceOf().",
-      });
-    }
-    if (!pools.length) {
-      unverifiedChecks.push({
-        check: "DEX market price & liquidity depth",
-        status: "unavailable",
-        detail: `No indexed liquidity pairs found on ${chain.name}. Price and market cap are marked Unavailable rather than estimated.`,
-      });
-    }
-    unverifiedChecks.push({
-      check: "Offchain team identity, legal backing, or future admin intent",
-      status: "unavailable",
-      detail: "Onchain evidence cannot guarantee a token is safe or fraudulent. Always verify issuer disclosures independently.",
-    });
+    const verificationStatus: TokenReport["overview"]["verificationStatus"] =
+      metaplex || inlineMeta ? "verified" : "partial";
 
     return {
-      chain: chainKey,
-      chainId: chain.id,
-      chainName: chain.name,
       generatedAt: new Date().toISOString(),
-      latestBlock,
+      chain: chainKey,
+      chainName: chain.name,
+      latestBlock: slotRes.result || 0,
       overview: {
-        address,
+        address: mintAddress,
+        chain: chainKey,
+        chainName: chain.name,
         name,
         symbol,
+        imageUrl,
         decimals,
-        totalSupplyRaw: totalSupply.toString(),
+        totalSupplyRaw,
         totalSupplyFormatted,
         priceUsd,
-        priceChange24h: dexMarket?.priceChange24h ?? null,
+        priceChange24h: dexMarket?.priceChange24h ?? jupToken?.stats24h?.priceChange ?? null,
+        priceSource,
         marketCapUsd,
         fdvUsd,
-        priceSource: dexMarket?.priceUsd != null ? "DexScreener" : bsToken?.exchange_rate ? "Blockscout" : null,
+        tokenProgram,
+        tokenProgramAddress: ownerProgram,
+        mintAuthority,
+        freezeAuthority,
+        updateAuthority,
+        metadataMutable,
+        metadataUri,
         verificationStatus,
-        verificationSource,
-        contractName: sourcify?.compilation?.name || bsContract?.name || null,
-        compilerVersion: sourcify?.compilation?.compilerVersion || bsContract?.compiler_version || null,
-        ownerAddress,
-        ownerType,
-        paused: pausedRead,
-        bytecodeSizeBytes: Math.floor((bytecode.length - 2) / 2),
-        explorerUrl: contractUrl,
-        tokenExplorerUrl: explorerTokenUrl(chain, address),
+        verificationSource: metaplex ? "Metaplex PDA" : inlineMeta ? "Token-2022" : null,
+        token2022Extensions,
+        pumpFun,
+        programUpgradeability,
+        explorerUrl: explorerAddressUrl(chain, mintAddress),
+        tokenExplorerUrl,
       },
-      proxy,
       findings,
       severityCounts,
-      confirmedChecks,
-      unverifiedChecks,
+      verificationChecklist,
       holders,
       liquidity,
       activity,
+      disclaimer:
+        "zero presents verifiable onchain and market evidence as of the current Solana slot. Findings are not financial advice and never guarantee that a token is safe or malicious.",
     };
   });
 }

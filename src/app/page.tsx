@@ -6,8 +6,8 @@ export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   const [trending, recent] = await Promise.all([
-    fetchTrendingTokens("mainnet").catch(() => []),
-    listRecentScans("mainnet", 6).catch(() => []),
+    fetchTrendingTokens("solana").catch(() => []),
+    listRecentScans("solana", 6).catch(() => []),
   ]);
 
   return <HomeClient initialTrending={trending} initialRecent={recent} />;

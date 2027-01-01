@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAddress, isAddress, verifyMessage, type Hex } from "viem";
 import { clearSessionCookie, getSession, setSessionCookie } from "@/lib/auth";
+import { isValidSolanaAddress, normalizeSolanaAddress, verifySolanaSignature } from "@/lib/solana";
 import { consumeSiweNonce, recordAccount, storageMode } from "@/lib/storage";
 
 export async function GET() {
@@ -11,33 +11,29 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    if (body.method === "siwe") {
+    if (body.method === "solana") {
       const { address, message, signature, nonce } = body as {
         address?: string;
         message?: string;
-        signature?: Hex;
+        signature?: string;
         nonce?: string;
       };
-      if (!address || !isAddress(address) || !message || !signature || !nonce) {
-        return NextResponse.json({ error: "Invalid SIWE payload" }, { status: 400 });
+      if (!address || !isValidSolanaAddress(address) || !message || !signature || !nonce) {
+        return NextResponse.json({ error: "Invalid Solana wallet sign-in payload" }, { status: 400 });
       }
-      if (!(await consumeSiweNonce(address, nonce)) || !message.includes(nonce)) {
+      const norm = normalizeSolanaAddress(address);
+      if (!(await consumeSiweNonce(norm, nonce)) || !message.includes(nonce)) {
         return NextResponse.json({ error: "Nonce expired or invalid. Please sign again." }, { status: 401 });
       }
-      const checksum = getAddress(address);
-      const valid = await verifyMessage({
-        address: checksum,
-        message,
-        signature,
-      });
+      const valid = verifySolanaSignature(norm, message, signature);
       if (!valid) {
         return NextResponse.json({ error: "Wallet signature verification failed." }, { status: 401 });
       }
       const session = {
-        userId: `wallet:${checksum.toLowerCase()}`,
-        walletAddress: checksum,
+        userId: `wallet:${norm}`,
+        walletAddress: norm,
         email: null,
-        authMethod: "siwe" as const,
+        authMethod: "solana" as const,
         createdAt: new Date().toISOString(),
       };
       await recordAccount(session).catch(() => {});

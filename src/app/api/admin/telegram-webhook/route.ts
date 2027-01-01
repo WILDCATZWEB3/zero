@@ -3,8 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { ensureTelegramWebhook, telegramWebhookStatus } from "@/lib/telegram";
 
 function authorized(req: NextRequest): boolean {
-  const expected = process.env.PROOF_CRON_SECRET?.trim() || "";
-  const provided = req.headers.get("x-proof-cron-secret") || "";
+  const expected = (process.env.ZERO_CRON_SECRET || process.env.PROOF_CRON_SECRET)?.trim() || "";
+  const provided = req.headers.get("x-zero-cron-secret") || req.headers.get("x-proof-cron-secret") || "";
   if (!expected || !provided) return false;
   const a = Buffer.from(expected);
   const b = Buffer.from(provided);

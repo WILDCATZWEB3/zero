@@ -86,7 +86,7 @@ export default function AlertsPage() {
           Holder &amp; Security Alerts
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-[#8a8a94]">
-          Link Telegram with a one-time deep-link token to receive deduplicated, verified onchain alerts for ownership transfers, role changes, pauses, upgrades, large holder moves, and liquidity shifts.
+          Link Telegram with a one-time deep-link token to receive deduplicated, verified onchain alerts for mint and freeze authority changes, metadata authority changes, large holder moves, liquidity drops, and unusual activity.
         </p>
       </div>
 
@@ -111,7 +111,7 @@ export default function AlertsPage() {
 
           {!tg?.botConfigured && (
             <p className="mt-3 text-xs leading-relaxed text-[#8a8a94]">
-              Telegram delivery is wired and ready behind <code className="text-white">PROOF_TELEGRAM_BOT_TOKEN</code> and <code className="text-white">PROOF_TELEGRAM_BOT_USERNAME</code>. Once a dedicated BotFather token is added in Render environment variables, PROOF registers <code className="text-white">/api/telegram/webhook</code> on startup, and one-click linking activates automatically.
+              Telegram delivery is wired and ready behind <code className="text-white">ZERO_TELEGRAM_BOT_TOKEN</code> and <code className="text-white">ZERO_TELEGRAM_BOT_USERNAME</code>. Once a dedicated BotFather token is added in Render environment variables, zero registers <code className="text-white">/api/telegram/webhook</code> on startup, and one-click linking activates automatically.
             </p>
           )}
 
@@ -149,7 +149,7 @@ export default function AlertsPage() {
                   {tg?.pendingToken && (
                     <div className="rounded-lg border border-[#27272c] bg-[#08080a] p-4 text-xs">
                       <div className="text-[#a1a1aa]">
-                        Send this one-time command to the PROOF Telegram bot (or open the deep link):
+                        Send this one-time command to the zero Telegram bot (or open the deep link):
                       </div>
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <code className="rounded border border-[#242429] bg-[#0f0f13] px-3 py-1.5 text-white">
@@ -234,7 +234,7 @@ export default function AlertsPage() {
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 font-mono text-[11px] text-[#d4d4d8] hover:text-white underline"
                       >
-                        Verify on Robinhood Chain Explorer <ExternalLink className="h-3 w-3" />
+                        Verify on Solana Explorer <ExternalLink className="h-3 w-3" />
                       </a>
                     </div>
                   </div>

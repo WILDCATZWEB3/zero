@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Search } from "lucide-react";
-import { isAddress } from "viem";
 import { useChain } from "./Providers";
+
+const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export function SearchBar({
   defaultValue = "",
@@ -22,11 +23,11 @@ export function SearchBar({
     e.preventDefault();
     const cleaned = value.trim();
     if (!cleaned) {
-      setError("Paste a Robinhood Chain ERC-20 contract address.");
+      setError("Paste a Solana SPL or Token-2022 mint address.");
       return;
     }
-    if (!isAddress(cleaned)) {
-      setError("That does not look like a valid 42-character EVM address (0x...).");
+    if (!BASE58_RE.test(cleaned)) {
+      setError("That does not look like a valid Solana base58 mint address.");
       return;
     }
     setError(null);
@@ -49,10 +50,10 @@ export function SearchBar({
               setValue(e.target.value);
               if (error) setError(null);
             }}
-            placeholder="Paste Robinhood Chain ERC-20 address (0x...)"
+            placeholder="Paste Solana SPL or Token-2022 mint address..."
             spellCheck={false}
             autoComplete="off"
-            aria-label="Robinhood Chain ERC-20 token address"
+            aria-label="Solana SPL token mint address"
             className={`w-full bg-transparent font-mono text-white placeholder:text-[#5c5c66] focus:outline-none ${
               compact ? "py-2 text-xs sm:text-sm" : "py-3 text-sm sm:text-[15px]"
             }`}

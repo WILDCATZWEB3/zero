@@ -22,7 +22,7 @@ interface LocalStoreData {
   nonces: Record<string, { nonce: string; expiresAt: number }>;
 }
 
-const getDataDir = () => process.env.PROOF_DATA_DIR || "/tmp/proof-data";
+const getDataDir = () => process.env.ZERO_DATA_DIR || process.env.PROOF_DATA_DIR || "/tmp/zero-data";
 const getDataFile = () => path.join(getDataDir(), "store.json");
 
 let pgPool: Pool | null = null;
@@ -185,7 +185,7 @@ export async function recordRecentScan(rec: RecentScanRecord): Promise<void> {
   d.recentScans = [
     rec,
     ...d.recentScans.filter(
-      (x) => !(x.chain === rec.chain && x.address.toLowerCase() === rec.address.toLowerCase())
+      (x) => !(x.chain === rec.chain && x.address === rec.address)
     ),
   ].slice(0, 24);
   writeLocal(d);
@@ -314,7 +314,7 @@ export async function upsertWatchlistItem(
     (w) =>
       w.userId === item.userId &&
       w.chain === item.chain &&
-      w.address.toLowerCase() === item.address.toLowerCase()
+      w.address === item.address
   );
   const full: WatchlistItem =
     idx >= 0
@@ -458,7 +458,7 @@ export async function listAlerts(userId: string, limit = 50): Promise<AlertEvent
 }
 
 export async function getTelegramLink(userId: string): Promise<TelegramLinkState> {
-  const botConfigured = Boolean(process.env.PROOF_TELEGRAM_BOT_TOKEN?.trim());
+  const botConfigured = Boolean((process.env.ZERO_TELEGRAM_BOT_TOKEN || process.env.PROOF_TELEGRAM_BOT_TOKEN)?.trim());
   const { resolveTelegramBotUsername } = await import("./telegram");
   const botUsername = await resolveTelegramBotUsername();
   let chatId: string | null = null;
@@ -501,7 +501,7 @@ export async function getTelegramLink(userId: string): Promise<TelegramLinkState
 }
 
 export async function createTelegramLinkToken(userId: string): Promise<TelegramLinkState> {
-  const token = "proof_" + crypto.randomBytes(16).toString("hex");
+  const token = "zero_" + crypto.randomBytes(16).toString("hex");
   if (hasPostgres()) {
     const db = await getPg();
     await db.query(
@@ -570,12 +570,12 @@ export async function issueSiweNonce(key: string): Promise<string> {
       `INSERT INTO proof.siwe_nonces (address, nonce, expires_at)
        VALUES ($1, $2, NOW() + INTERVAL '10 minutes')
        ON CONFLICT (address) DO UPDATE SET nonce = EXCLUDED.nonce, expires_at = EXCLUDED.expires_at`,
-      [key.toLowerCase(), nonce]
+      [key.startsWith("0x") ? key.toLowerCase() : key, nonce]
     );
     return nonce;
   }
   const d = readLocal();
-  d.nonces[key.toLowerCase()] = { nonce, expiresAt: Date.now() + 10 * 60_000 };
+  d.nonces[key.startsWith("0x") ? key.toLowerCase() : key] = { nonce, expiresAt: Date.now() + 10 * 60_000 };
   writeLocal(d);
   return nonce;
 }
@@ -587,14 +587,14 @@ export async function consumeSiweNonce(key: string, nonce: string): Promise<bool
       `DELETE FROM proof.siwe_nonces
        WHERE address = $1 AND nonce = $2 AND expires_at > NOW()
        RETURNING address`,
-      [key.toLowerCase(), nonce]
+      [key.startsWith("0x") ? key.toLowerCase() : key, nonce]
     );
     return (res.rowCount || 0) > 0;
   }
   const d = readLocal();
-  const rec = d.nonces[key.toLowerCase()];
+  const rec = d.nonces[key.startsWith("0x") ? key.toLowerCase() : key];
   if (!rec || rec.nonce !== nonce || rec.expiresAt < Date.now()) return false;
-  delete d.nonces[key.toLowerCase()];
+  delete d.nonces[key.startsWith("0x") ? key.toLowerCase() : key];
   writeLocal(d);
   return true;
 }

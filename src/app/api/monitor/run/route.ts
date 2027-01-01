@@ -27,8 +27,8 @@ async function runAndRecord(trigger: string, userId?: string) {
 }
 
 export async function GET(req: NextRequest) {
-  const cronSecret = process.env.PROOF_CRON_SECRET?.trim() || "";
-  const headerSecret = req.headers.get("x-proof-cron-secret") || "";
+  const cronSecret = (process.env.ZERO_CRON_SECRET || process.env.PROOF_CRON_SECRET)?.trim() || "";
+  const headerSecret = req.headers.get("x-zero-cron-secret") || req.headers.get("x-proof-cron-secret") || "";
   if (!secretsMatch(cronSecret, headerSecret)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -39,8 +39,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const cronSecret = process.env.PROOF_CRON_SECRET?.trim() || "";
-  const headerSecret = req.headers.get("x-proof-cron-secret") || "";
+  const cronSecret = (process.env.ZERO_CRON_SECRET || process.env.PROOF_CRON_SECRET)?.trim() || "";
+  const headerSecret = req.headers.get("x-zero-cron-secret") || req.headers.get("x-proof-cron-secret") || "";
 
   if (secretsMatch(cronSecret, headerSecret)) {
     const result = await runAndRecord("cron");

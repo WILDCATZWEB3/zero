@@ -48,7 +48,7 @@ export function HomeClient({
       <section className="py-16 sm:py-24 animate-fade-up">
         <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-[#242429] bg-[#0c0c0e] px-3.5 py-1 text-xs font-mono text-[#d4d4d8]">
           <span className="h-1.5 w-1.5 rounded-full bg-white" />
-          <span>{cfg.name} · Chain ID {cfg.id}</span>
+          <span>{cfg.name} · SPL &amp; Token-2022</span>
           <span className="text-[#5c5c66]">|</span>
           <span className="text-[#8a8a94]">No wallet or gas required</span>
         </div>
@@ -60,7 +60,7 @@ export function HomeClient({
         </h1>
 
         <p className="mt-5 max-w-2xl text-base leading-relaxed text-[#a1a1aa] sm:text-lg">
-          Paste any Robinhood Chain ERC-20 address for an evidence-backed report: contract privileges, proxy upgradeability, holder concentration excluding burn and LP wallets, live liquidity, and onchain alerts.
+          Paste any Solana SPL or Token-2022 mint address for an evidence-backed report: mint and freeze authorities, metadata mutability, Token-2022 extensions, holder concentration excluding LP and burn accounts, live liquidity, and Telegram alerts.
         </p>
 
         <div className="mt-8 max-w-3xl">
@@ -88,9 +88,9 @@ export function HomeClient({
               Active on {cfg.name}
             </h2>
             <p className="mt-1 text-xs text-[#8a8a94]">
-              {chain === "mainnet"
+              {chain === "solana"
                 ? "Each row uses that token’s own DexScreener pools. Liquidity and 24h volume are sums across those pools, counted once per pool."
-                : "Live ERC-20 tokens indexed on Robinhood Chain Testnet Blockscout."}
+                : "Switch to Solana Mainnet for live DEX pool liquidity and volume."}
             </p>
           </div>
           <Link
@@ -119,10 +119,10 @@ export function HomeClient({
                   <th className="px-4 py-3 font-medium">Contract</th>
                   <th className="px-4 py-3 text-right font-medium">Price</th>
                   <th className="px-4 py-3 text-right font-medium">
-                    {chain === "mainnet" ? "Pool liquidity (sum)" : "Holders"}
+                    {chain === "solana" ? "Pool liquidity (sum)" : "Holders"}
                   </th>
                   <th className="px-4 py-3 text-right font-medium">
-                    {chain === "mainnet" ? "24h pool volume (sum)" : "Source"}
+                    {chain === "solana" ? "24h pool volume (sum)" : "Source"}
                   </th>
                   <th className="px-4 py-3 text-right font-medium">Report</th>
                 </tr>
@@ -141,14 +141,14 @@ export function HomeClient({
                       {fmtUsd(t.priceUsd)}
                     </td>
                     <td className="px-4 py-3.5 text-right font-mono text-xs text-[#d4d4d8] tabular">
-                      {chain === "mainnet"
+                      {chain === "solana"
                         ? fmtUsd(t.liquidityUsd)
                         : t.holdersCount !== null
                           ? t.holdersCount.toLocaleString()
                           : "Unavailable"}
                     </td>
                     <td className="px-4 py-3.5 text-right font-mono text-xs text-[#a1a1aa] tabular">
-                      {chain === "mainnet"
+                      {chain === "solana"
                         ? fmtUsd(t.volume24hUsd)
                         : "Blockscout"}
                     </td>
@@ -167,7 +167,7 @@ export function HomeClient({
           </div>
         ) : (
           <div className="rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-6 text-sm text-[#8a8a94]">
-            Live token directory is temporarily unavailable from upstream indexers. Paste any Robinhood Chain ERC-20 address above to inspect it directly onchain.
+            Live token directory is temporarily unavailable from upstream indexers. Paste any Solana ERC-20 address above to inspect it directly onchain.
           </div>
         )}
       </section>
@@ -218,7 +218,7 @@ export function HomeClient({
       <section className="border-t border-[#1b1b20] py-14">
         <div className="mb-8 max-w-xl">
           <h2 className="text-xl font-medium tracking-tight text-white">
-            How PROOF works
+            How zero works
           </h2>
           <p className="mt-2 text-sm text-[#8a8a94]">
             Every finding is backed by an onchain read, storage slot, verified ABI, bytecode selector, or indexed pool — never an opaque score.
@@ -232,7 +232,7 @@ export function HomeClient({
               1. Direct Contract Inspection
             </h3>
             <p className="mt-2 text-xs leading-relaxed text-[#8a8a94]">
-              Reads ERC-20 metadata, owner and pause state, EIP-1967/1822/1167 proxy slots, verified Sourcify/Blockscout source, and runtime bytecode selectors directly from Robinhood Chain.
+              Reads ERC-20 metadata, owner and pause state, EIP-1967/1822/1167 proxy slots, verified Sourcify/Blockscout source, and runtime bytecode selectors directly from Solana.
             </p>
           </div>
 
@@ -257,13 +257,13 @@ export function HomeClient({
           </div>
         </div>
 
-        {/* Robinhood Chain Network Strip */}
+        {/* Solana Network Strip */}
         <div className="mt-8 flex flex-col justify-between gap-4 rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-5 sm:flex-row sm:items-center">
           <div className="flex items-center gap-3">
             <ShieldCheck className="h-5 w-5 text-white shrink-0" />
             <div>
               <div className="text-sm font-medium text-white">
-                Built natively for Robinhood Chain
+                Built natively for Solana
               </div>
               <div className="text-xs text-[#8a8a94]">
                 Arbitrum Orbit L2 · Mainnet Chain ID 4663 · Testnet Chain ID 46630 · Gas in ETH
@@ -276,7 +276,7 @@ export function HomeClient({
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#2a2a30] px-3.5 py-2 text-xs font-mono text-[#d4d4d8] hover:border-[#52525b] hover:text-white"
           >
-            Robinhood Chain Docs <ArrowUpRight className="h-3.5 w-3.5" />
+            Solana Docs <ArrowUpRight className="h-3.5 w-3.5" />
           </a>
         </div>
       </section>

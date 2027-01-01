@@ -18,10 +18,10 @@ export async function GET() {
   }
   return NextResponse.json({
     ok: true,
-    app: "PROOF",
+    app: "zero",
     chains: {
-      mainnet: { id: CHAINS.mainnet.id, name: CHAINS.mainnet.name, explorer: CHAINS.mainnet.explorerUrl },
-      testnet: { id: CHAINS.testnet.id, name: CHAINS.testnet.name, explorer: CHAINS.testnet.explorerUrl },
+      solana: { id: CHAINS.solana.id, name: CHAINS.solana.name, explorer: CHAINS.solana.explorerUrl },
+      "solana-devnet": { id: CHAINS["solana-devnet"].id, name: CHAINS["solana-devnet"].name, explorer: CHAINS["solana-devnet"].explorerUrl },
     },
     storage: storageMode(),
     accounts,

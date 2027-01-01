@@ -1,4 +1,4 @@
-name: Wake PROOF monitor
+name: Wake zero monitor
 
 on:
   schedule:
