@@ -5,10 +5,12 @@ import type { UserSession } from "./types";
 const COOKIE_NAME = "proof_session";
 
 function getSecret(): string {
-  return (
-    process.env.PROOF_SESSION_SECRET?.trim() ||
-    "proof-dev-fallback-secret-set-PROOF_SESSION_SECRET-in-production"
-  );
+  const configured = process.env.PROOF_SESSION_SECRET?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === "production" && process.env.PROOF_ALLOW_DEV_SESSION_SECRET !== "1") {
+    throw new Error("PROOF_SESSION_SECRET is not configured");
+  }
+  return "proof-dev-fallback-secret-set-PROOF_SESSION_SECRET-in-production";
 }
 
 function sign(payloadB64: string): string {

@@ -1,0 +1,15 @@
+name: Wake PROOF monitor
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake the free Render service so monitoring resumes
+        run: |
+          curl --fail --silent --show-error --max-time 90 \
+            https://zero-rdbn.onrender.com/api/health

@@ -36,16 +36,39 @@ async function getPg(): Promise<Pool> {
   if (!pgPool) {
     pgPool = new Pool({
       connectionString: process.env.DATABASE_URL,
-      ssl: process.env.DATABASE_URL?.includes("localhost")
+      ssl: process.env.DATABASE_URL?.includes("localhost") || process.env.DATABASE_URL?.includes("127.0.0.1")
         ? undefined
         : { rejectUnauthorized: false },
       max: 5,
+      options: "-c search_path=proof",
     });
   }
   if (!pgInitPromise) {
     pgInitPromise = (async () => {
       await pgPool!.query(`
         CREATE SCHEMA IF NOT EXISTS proof;
+        CREATE TABLE IF NOT EXISTS proof.accounts (
+          user_id TEXT PRIMARY KEY,
+          wallet_address TEXT,
+          email TEXT,
+          auth_method TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS proof.siwe_nonces (
+          address TEXT PRIMARY KEY,
+          nonce TEXT NOT NULL,
+          expires_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS proof.monitor_runs (
+          id TEXT PRIMARY KEY,
+          started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          finished_at TIMESTAMPTZ,
+          checked_tokens INTEGER NOT NULL DEFAULT 0,
+          new_alerts INTEGER NOT NULL DEFAULT 0,
+          telegram_delivered INTEGER NOT NULL DEFAULT 0,
+          trigger TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS proof.recent_scans (
           chain TEXT NOT NULL,
           address TEXT NOT NULL,
@@ -436,7 +459,8 @@ export async function listAlerts(userId: string, limit = 50): Promise<AlertEvent
 
 export async function getTelegramLink(userId: string): Promise<TelegramLinkState> {
   const botConfigured = Boolean(process.env.PROOF_TELEGRAM_BOT_TOKEN?.trim());
-  const botUsername = process.env.PROOF_TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, "") || null;
+  const { resolveTelegramBotUsername } = await import("./telegram");
+  const botUsername = await resolveTelegramBotUsername();
   let chatId: string | null = null;
   let username: string | null = null;
   let pendingToken: string | null = null;
@@ -538,21 +562,95 @@ export async function disconnectTelegramLink(userId: string): Promise<void> {
   writeLocal(d);
 }
 
-export function issueSiweNonce(key: string): string {
+export async function issueSiweNonce(key: string): Promise<string> {
   const nonce = crypto.randomBytes(16).toString("hex");
+  if (hasPostgres()) {
+    const db = await getPg();
+    await db.query(
+      `INSERT INTO proof.siwe_nonces (address, nonce, expires_at)
+       VALUES ($1, $2, NOW() + INTERVAL '10 minutes')
+       ON CONFLICT (address) DO UPDATE SET nonce = EXCLUDED.nonce, expires_at = EXCLUDED.expires_at`,
+      [key.toLowerCase(), nonce]
+    );
+    return nonce;
+  }
   const d = readLocal();
   d.nonces[key.toLowerCase()] = { nonce, expiresAt: Date.now() + 10 * 60_000 };
   writeLocal(d);
   return nonce;
 }
 
-export function consumeSiweNonce(key: string, nonce: string): boolean {
+export async function consumeSiweNonce(key: string, nonce: string): Promise<boolean> {
+  if (hasPostgres()) {
+    const db = await getPg();
+    const res = await db.query(
+      `DELETE FROM proof.siwe_nonces
+       WHERE address = $1 AND nonce = $2 AND expires_at > NOW()
+       RETURNING address`,
+      [key.toLowerCase(), nonce]
+    );
+    return (res.rowCount || 0) > 0;
+  }
   const d = readLocal();
   const rec = d.nonces[key.toLowerCase()];
   if (!rec || rec.nonce !== nonce || rec.expiresAt < Date.now()) return false;
   delete d.nonces[key.toLowerCase()];
   writeLocal(d);
   return true;
+}
+
+export async function recordAccount(session: UserSession): Promise<void> {
+  if (!hasPostgres()) return;
+  const db = await getPg();
+  await db.query(
+    `INSERT INTO proof.accounts (user_id, wallet_address, email, auth_method, created_at, last_seen_at)
+     VALUES ($1, $2, $3, $4, NOW(), NOW())
+     ON CONFLICT (user_id) DO UPDATE SET
+       wallet_address = EXCLUDED.wallet_address,
+       email = EXCLUDED.email,
+       auth_method = EXCLUDED.auth_method,
+       last_seen_at = NOW()`,
+    [session.userId, session.walletAddress, session.email, session.authMethod]
+  );
+}
+
+export async function recordMonitorRun(input: {
+  trigger: string;
+  checkedTokens: number;
+  newAlerts: number;
+  telegramDelivered: number;
+}): Promise<void> {
+  if (!hasPostgres()) return;
+  const db = await getPg();
+  await db.query(
+    `INSERT INTO proof.monitor_runs (id, started_at, finished_at, checked_tokens, new_alerts, telegram_delivered, trigger)
+     VALUES ($1, NOW(), NOW(), $2, $3, $4, $5)`,
+    [crypto.randomUUID(), input.checkedTokens, input.newAlerts, input.telegramDelivered, input.trigger]
+  );
+}
+
+export async function latestMonitorRun(): Promise<{ finishedAt: string; checkedTokens: number; newAlerts: number; trigger: string } | null> {
+  if (!hasPostgres()) return null;
+  const db = await getPg();
+  const res = await db.query(
+    `SELECT finished_at, checked_tokens, new_alerts, trigger
+     FROM proof.monitor_runs ORDER BY finished_at DESC NULLS LAST LIMIT 1`
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    finishedAt: new Date(row.finished_at).toISOString(),
+    checkedTokens: Number(row.checked_tokens),
+    newAlerts: Number(row.new_alerts),
+    trigger: row.trigger,
+  };
+}
+
+export async function countAccounts(): Promise<number | null> {
+  if (!hasPostgres()) return null;
+  const db = await getPg();
+  const res = await db.query(`SELECT COUNT(*)::int AS n FROM proof.accounts`);
+  return Number(res.rows[0]?.n || 0);
 }
 
 export type { UserSession };

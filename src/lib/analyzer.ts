@@ -74,6 +74,27 @@ export class AnalysisError extends Error {
   }
 }
 
+export function concentrationFromHolders(
+  entries: { category: HolderEntry["category"]; percentage: number }[]
+): {
+  top10ConcentrationPct: number | null;
+  top20ConcentrationPct: number | null;
+  excludedBurnPct: number;
+  excludedLpPct: number;
+  excludedInfrastructurePct: number;
+} {
+  const sorted = [...entries].sort((x, y) => y.percentage - x.percentage);
+  const eoa = sorted.filter((e) => e.category === "eoa");
+  const sum = (rows: { percentage: number }[]) => rows.reduce((s, x) => s + x.percentage, 0);
+  return {
+    top10ConcentrationPct: eoa.length ? sum(eoa.slice(0, 10)) : null,
+    top20ConcentrationPct: eoa.length ? sum(eoa.slice(0, 20)) : null,
+    excludedBurnPct: sum(sorted.filter((e) => e.category === "burn")),
+    excludedLpPct: sum(sorted.filter((e) => e.category === "lp")),
+    excludedInfrastructurePct: sum(sorted.filter((e) => e.category === "infrastructure")),
+  };
+}
+
 export function classifyHolderAddress(
   address: string,
   lpAddresses: Set<string>,
@@ -93,7 +114,7 @@ export function classifyHolderAddress(
   return { category: "eoa", label: knownLabel || null };
 }
 
-function analyzeAbiAndSource(
+export function analyzeAbiAndSource(
   abiNames: Set<string>,
   sourceCombined: string,
   selectors: ReturnType<typeof scanBytecodeSelectors>,
@@ -556,9 +577,9 @@ export async function analyzeToken(
       (priceUsd !== null && totalSupplyFormatted > 0 ? priceUsd * totalSupplyFormatted : null);
 
     const pools = dexMarket?.pools || [];
-    const totalLiquidityUsd = pools.length
+    const totalLiquidityUsd = dexMarket?.liquidityUsd ?? (pools.length
       ? pools.reduce((sum, p) => sum + (p.liquidityUsd || 0), 0)
-      : null;
+      : null);
 
     const liquidity: LiquiditySummary = {
       totalLiquidityUsd,
@@ -566,7 +587,7 @@ export async function analyzeToken(
       pools,
       dataSource: pools.length ? "dexscreener" : "unavailable",
       lpHistoryNote: pools.length
-        ? "Pool reserves and 24h volume are sourced live from DexScreener on Robinhood Chain. Historical LP mint/burn lock timelines require an LP-event indexer and are not fabricated."
+        ? `Sum of ${pools.length} unique DexScreener pool${pools.length === 1 ? "" : "s"} that include this token, counted once per pool address.${dexMarket?.truncated ? " DexScreener returned a full page of 30 pairs, so additional smaller pools may be omitted." : ""} Historical LP mint/burn lock timelines require an LP-event indexer and are not fabricated.`
         : "No indexed DEX liquidity pools were found for this token on Robinhood Chain.",
     };
 
@@ -748,17 +769,23 @@ export async function analyzeToken(
         };
       });
 
+      entries.sort((x, y) => y.balanceFormatted - x.balanceFormatted);
       const eoaHolders = entries.filter((e) => e.category === "eoa");
       const excluded = entries.filter((e) => e.category !== "eoa");
       holders = {
         totalIdentifiableHolders: Number(bsToken?.holders_count || bsToken?.holders || entries.length) || entries.length,
         dataSource: "blockscout_indexed",
         dataScopeNote: `Indexed holder table from ${chain.name} Blockscout API. Burn addresses, DEX LP pools, and smart-contract infrastructure wallets are excluded from concentration metrics.`,
-        top10ConcentrationPct: eoaHolders.slice(0, 10).reduce((s, x) => s + x.percentage, 0),
-        top20ConcentrationPct: eoaHolders.slice(0, 20).reduce((s, x) => s + x.percentage, 0),
-        excludedBurnPct: excluded.filter((e) => e.category === "burn").reduce((s, x) => s + x.percentage, 0),
-        excludedLpPct: excluded.filter((e) => e.category === "lp").reduce((s, x) => s + x.percentage, 0),
-        excludedInfrastructurePct: excluded.filter((e) => e.category === "infrastructure").reduce((s, x) => s + x.percentage, 0),
+        ...(() => {
+          const c = concentrationFromHolders(entries);
+          return {
+            top10ConcentrationPct: c.top10ConcentrationPct ?? 0,
+            top20ConcentrationPct: c.top20ConcentrationPct ?? 0,
+            excludedBurnPct: c.excludedBurnPct,
+            excludedLpPct: c.excludedLpPct,
+            excludedInfrastructurePct: c.excludedInfrastructurePct,
+          };
+        })(),
         holders: eoaHolders,
         excludedHolders: excluded,
         historicalChangesNote: "Historical holder-count time series is unavailable from the public Blockscout v2 endpoint.",
@@ -816,15 +843,7 @@ export async function analyzeToken(
         dataSource: entries.length ? "rpc_active_sample" : "unavailable",
         dataScopeNote:
           "Mainnet Blockscout API is behind Cloudflare bot protection for server requests. PROOF queried live onchain balanceOf() and bytecode classification for active wallets observed in recent blocks plus known DEX pools. Dormant historical holders outside this window are not included.",
-        top10ConcentrationPct: eoaHolders.length
-          ? eoaHolders.slice(0, 10).reduce((s, x) => s + x.percentage, 0)
-          : null,
-        top20ConcentrationPct: eoaHolders.length
-          ? eoaHolders.slice(0, 20).reduce((s, x) => s + x.percentage, 0)
-          : null,
-        excludedBurnPct: excluded.filter((e) => e.category === "burn").reduce((s, x) => s + x.percentage, 0),
-        excludedLpPct: excluded.filter((e) => e.category === "lp").reduce((s, x) => s + x.percentage, 0),
-        excludedInfrastructurePct: excluded.filter((e) => e.category === "infrastructure").reduce((s, x) => s + x.percentage, 0),
+        ...concentrationFromHolders(entries),
         holders: eoaHolders,
         excludedHolders: excluded,
         historicalChangesNote:

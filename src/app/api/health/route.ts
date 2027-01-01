@@ -1,9 +1,18 @@
 import { NextResponse } from "next/server";
 import { CHAINS } from "@/lib/chains";
-import { storageMode } from "@/lib/storage";
-import { isTelegramConfigured } from "@/lib/telegram";
+import { countAccounts, latestMonitorRun, storageMode } from "@/lib/storage";
+import { isTelegramConfigured, telegramWebhookStatus } from "@/lib/telegram";
+import { schedulerStatus } from "@/lib/scheduler";
 
 export async function GET() {
+  let accounts: number | null = null;
+  let latestRun = null;
+  try {
+    accounts = await countAccounts();
+    latestRun = await latestMonitorRun();
+  } catch {
+    accounts = null;
+  }
   return NextResponse.json({
     ok: true,
     app: "PROOF",
@@ -12,7 +21,13 @@ export async function GET() {
       testnet: { id: CHAINS.testnet.id, name: CHAINS.testnet.name, explorer: CHAINS.testnet.explorerUrl },
     },
     storage: storageMode(),
+    accounts,
     telegramConfigured: isTelegramConfigured(),
+    telegramWebhook: telegramWebhookStatus(),
+    monitor: {
+      scheduler: schedulerStatus(),
+      latestRun,
+    },
     timestamp: new Date().toISOString(),
   });
 }

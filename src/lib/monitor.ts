@@ -16,6 +16,14 @@ import {
 } from "./storage";
 import { formatAlertTelegramMessage, sendTelegramMessage } from "./telegram";
 import type { AlertEvent, WatchlistItem } from "./types";
+import {
+  isLargeTransfer,
+  isSignificantLiquidityDrop,
+  largeTransferPct,
+  largeTransferSeverity,
+  liquidityDropPct,
+  liquidityDropSeverity,
+} from "./monitor-events";
 
 export interface MonitorRunResult {
   checkedTokens: number;
@@ -189,8 +197,8 @@ export async function runMonitorCycle(userIdFilter?: string): Promise<MonitorRun
           for (const l of (Array.isArray(transferLogs) ? transferLogs : []).slice(-200)) {
             const rawVal = l.data && l.data !== "0x" ? BigInt(l.data) : 0n;
             const amount = Number(formatUnits(rawVal, decimals));
-            const pct = (amount / totalSupply) * 100;
-            if (pct >= item.largeTransferPct) {
+            const pct = largeTransferPct(amount, totalSupply) ?? 0;
+            if (isLargeTransfer(amount, totalSupply, item.largeTransferPct)) {
               const txHash = l.transactionHash || "";
               const logIndex = l.logIndex || "0x0";
               const blockNum = parseInt(l.blockNumber || "0x0", 16);
@@ -202,7 +210,7 @@ export async function runMonitorCycle(userIdFilter?: string): Promise<MonitorRun
                 chain: item.chain,
                 tokenAddress: item.address,
                 tokenSymbol: item.symbol,
-                severity: pct >= 5 ? "High" : "Medium",
+                severity: largeTransferSeverity(pct),
                 category: "large_transfer",
                 title: `Large transfer: ${pct.toFixed(2)}% of total supply`,
                 detail: `${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${item.symbol} moved from ${from.slice(0, 6)}...${from.slice(-4)} to ${to.slice(0, 6)}...${to.slice(-4)}.`,
@@ -223,15 +231,15 @@ export async function runMonitorCycle(userIdFilter?: string): Promise<MonitorRun
         item.lastLiquidityUsd > 5_000 &&
         currentLiquidityUsd !== null
       ) {
-        const dropPct = ((item.lastLiquidityUsd - currentLiquidityUsd) / item.lastLiquidityUsd) * 100;
-        if (dropPct >= 20) {
+        const dropPct = liquidityDropPct(item.lastLiquidityUsd, currentLiquidityUsd) ?? 0;
+        if (isSignificantLiquidityDrop(item.lastLiquidityUsd, currentLiquidityUsd)) {
           candidateAlerts.push({
             eventId: `${item.chain}:${item.address}:liq_drop:${Math.floor(Date.now() / (6 * 3600_000))}`,
             userId: item.userId,
             chain: item.chain,
             tokenAddress: item.address,
             tokenSymbol: item.symbol,
-            severity: dropPct >= 50 ? "Critical" : "High",
+            severity: liquidityDropSeverity(dropPct),
             category: "liquidity_change",
             title: `Liquidity decreased by ${dropPct.toFixed(1)}%`,
             detail: `Indexed DEX liquidity fell from $${Math.round(item.lastLiquidityUsd).toLocaleString()} to $${Math.round(currentLiquidityUsd).toLocaleString()}.`,

@@ -37,11 +37,28 @@ npm run build
 
 PROOF runs out of the box with a local ephemeral JSON store when `DATABASE_URL` is unset. For durable production persistence (Supabase Postgres or Render Postgres), set `DATABASE_URL` and PROOF automatically initializes a dedicated `proof` schema (also provided in `supabase/schema.sql`).
 
+## Durable storage
+
+Set `DATABASE_URL` to the shared Render Postgres instance `future-protocol-db`. PROOF creates and uses only the `proof` schema. It does not read or write `amphis`, `catz_intel`, `future_launchpad`, `public`, or `truemarket`.
+
+That free Render Postgres instance expires on January 17, 2027. After that date, watchlists, accounts, alerts, and Telegram links stored there will stop being available unless the database is upgraded or moved, for example to Supabase.
+
+Also set `PROOF_SESSION_SECRET`, `PROOF_CRON_SECRET`, and `PROOF_TELEGRAM_WEBHOOK_SECRET`.
+
+## Alert monitor schedule
+
+Render cron jobs are billed, so PROOF does not use one.
+
+While the web service is awake, an in-process scheduler runs `/api/monitor/run` logic every 5 minutes and once shortly after startup. A caller can also `POST /api/monitor/run` with header `x-proof-cron-secret` set to `PROOF_CRON_SECRET`.
+
+The free Render web service sleeps after inactivity. Sleeping stops the in-process timer. Monitoring does not continue in the background while the instance is asleep. The GitHub Actions workflow `.github/workflows/proof-monitor.yml` requests the live health endpoint every 10 minutes. That request wakes the service, and startup runs a monitor cycle. GitHub scheduled workflows can be delayed, so this is a wake-up, not a guaranteed exact interval. `GET /api/health` reports the scheduler state and the latest recorded monitor run.
+
 ## Telegram Bot Setup
 
-1. Create a dedicated bot with `@BotFather`.
-2. Set `PROOF_TELEGRAM_BOT_TOKEN`, `PROOF_TELEGRAM_BOT_USERNAME`, and `PROOF_TELEGRAM_WEBHOOK_SECRET` in Render.
-3. Point the Telegram webhook to `https://zero-rdbn.onrender.com/api/telegram/webhook`.
+1. Create a dedicated bot with `@BotFather`. Do not reuse another project's bot token.
+2. Set `PROOF_TELEGRAM_BOT_TOKEN` on the zero Render service. `PROOF_TELEGRAM_BOT_USERNAME` is optional: if it is missing, PROOF asks Telegram for the bot username.
+3. On startup, PROOF registers `https://zero-rdbn.onrender.com/api/telegram/webhook` automatically when the bot token and `PUBLIC_URL` are present.
+4. To register it again, `POST /api/admin/telegram-webhook` with header `x-proof-cron-secret` set to `PROOF_CRON_SECRET`.
 
 ---
 

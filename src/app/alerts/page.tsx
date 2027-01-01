@@ -111,7 +111,7 @@ export default function AlertsPage() {
 
           {!tg?.botConfigured && (
             <p className="mt-3 text-xs leading-relaxed text-[#8a8a94]">
-              Telegram delivery is wired and ready behind <code className="text-white">PROOF_TELEGRAM_BOT_TOKEN</code> and <code className="text-white">PROOF_TELEGRAM_BOT_USERNAME</code>. Once a dedicated BotFather token is added in Render environment variables and the webhook is pointed to <code className="text-white">/api/telegram/webhook</code>, one-click linking activates automatically.
+              Telegram delivery is wired and ready behind <code className="text-white">PROOF_TELEGRAM_BOT_TOKEN</code> and <code className="text-white">PROOF_TELEGRAM_BOT_USERNAME</code>. Once a dedicated BotFather token is added in Render environment variables, PROOF registers <code className="text-white">/api/telegram/webhook</code> on startup, and one-click linking activates automatically.
             </p>
           )}
 
