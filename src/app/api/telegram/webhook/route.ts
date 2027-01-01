@@ -3,7 +3,7 @@ import { completeTelegramLink } from "@/lib/storage";
 import { sendTelegramMessage } from "@/lib/telegram";
 
 export async function POST(req: NextRequest) {
-  const expectedSecret = process.env.PROOF_TELEGRAM_WEBHOOK_SECRET?.trim();
+  const expectedSecret = (process.env.ZERO_TELEGRAM_WEBHOOK_SECRET || process.env.PROOF_TELEGRAM_WEBHOOK_SECRET)?.trim();
   if (expectedSecret) {
     const provided = req.headers.get("x-telegram-bot-api-secret-token");
     if (provided !== expectedSecret) {
@@ -24,18 +24,18 @@ export async function POST(req: NextRequest) {
       if (userId) {
         await sendTelegramMessage(
           chatId,
-          "<b>PROOF Telegram Alerts Linked</b>\n\nYou will now receive verified onchain alerts for your Robinhood Chain watchlist."
+          "<b>zero Telegram Alerts Linked</b>\n\nYou will now receive verified onchain alerts for your Solana watchlist."
         );
       } else {
         await sendTelegramMessage(
           chatId,
-          "That PROOF link token was not recognized or has already been used. Generate a fresh link from the Alerts page."
+          "That zero link token was not recognized or has already been used. Generate a fresh link from the Alerts page."
         );
       }
     } else if (chatId && text === "/start") {
       await sendTelegramMessage(
         chatId,
-        "<b>PROOF — Know what you’re holding.</b>\n\nOpen the Alerts page in PROOF to generate a one-time link token for your watchlist."
+        "<b>zero — Know what you’re holding.</b>\n\nOpen the Alerts page in zero to generate a one-time link token for your Solana watchlist."
       );
     }
 

@@ -2,12 +2,12 @@ import crypto from "node:crypto";
 import { cookies } from "next/headers";
 import type { UserSession } from "./types";
 
-const COOKIE_NAME = "proof_session";
+const COOKIE_NAME = "zero_session";
 
 function getSecret(): string {
-  const configured = process.env.PROOF_SESSION_SECRET?.trim();
+  const configured = (process.env.ZERO_SESSION_SECRET || process.env.PROOF_SESSION_SECRET)?.trim();
   if (configured) return configured;
-  if (process.env.NODE_ENV === "production" && process.env.PROOF_ALLOW_DEV_SESSION_SECRET !== "1") {
+  if (process.env.NODE_ENV === "production" && process.env.ZERO_ALLOW_DEV_SESSION_SECRET !== "1" && process.env.PROOF_ALLOW_DEV_SESSION_SECRET !== "1") {
     throw new Error("PROOF_SESSION_SECRET is not configured");
   }
   return "proof-dev-fallback-secret-set-PROOF_SESSION_SECRET-in-production";

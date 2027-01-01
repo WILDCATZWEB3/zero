@@ -56,7 +56,7 @@ export default function WatchlistPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not add token.");
       setAddress("");
-      setStatusMsg(`Now monitoring ${data.item.symbol} on Robinhood Chain (${data.item.chain}).`);
+      setStatusMsg(`Now monitoring ${data.item.symbol} on Solana (${data.item.chain}).`);
       await load();
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Failed to add token.");
@@ -99,7 +99,7 @@ export default function WatchlistPage() {
             Token Watchlist
           </h1>
           <p className="mt-2 text-sm text-[#8a8a94]">
-            Track Robinhood Chain tokens for ownership changes, role grants, pauses, upgrades, large holder transfers, and liquidity drops.
+            Track Solana tokens for ownership changes, role grants, pauses, upgrades, large holder transfers, and liquidity drops.
           </p>
         </div>
         <Link
@@ -130,7 +130,7 @@ export default function WatchlistPage() {
                 required
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                placeholder={`Robinhood Chain (${chain}) ERC-20 address (0x...)`}
+                placeholder={`Solana (${chain}) SPL address (DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263)`}
                 className="rounded-lg border border-[#2a2a30] bg-[#0c0c0e] px-3.5 py-2.5 font-mono text-xs text-white placeholder:text-[#5c5c66] focus:border-[#71717a] focus:outline-none"
               />
               <div className="flex items-center gap-2 rounded-lg border border-[#2a2a30] bg-[#0c0c0e] px-3">
@@ -180,7 +180,7 @@ export default function WatchlistPage() {
 
               {items.length === 0 ? (
                 <div className="p-8 text-center text-sm text-[#8a8a94]">
-                  No tokens in your watchlist yet. Paste a Robinhood Chain ERC-20 address above or click “Watch Token” on any report.
+                  No tokens in your watchlist yet. Paste a Solana SPL address above or click “Watch Token” on any report.
                 </div>
               ) : (
                 <div className="overflow-x-auto">

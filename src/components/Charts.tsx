@@ -92,7 +92,7 @@ export function ActivityChart({ buckets }: { buckets: ActivityBucket[] }) {
               <div className="flex h-24 w-full items-end rounded-sm bg-[#121216] p-0.5">
                 <div
                   className={`w-full rounded-xs transition-all duration-300 ${
-                    b.largeTransfers > 0 ? "bg-white" : "bg-[#a1a1aa]"
+                    0 > 0 ? "bg-white" : "bg-[#a1a1aa]"
                   }`}
                   style={{ height: `${pct}%` }}
                   title={`${b.transfers} transfers · ${fmtNumber(b.volumeTokens)} tokens`}

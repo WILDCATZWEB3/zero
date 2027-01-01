@@ -9,11 +9,11 @@ const publicUrl = process.env.PUBLIC_URL?.replace(/\/$/, "") || "https://zero-rd
 export const metadata: Metadata = {
   metadataBase: new URL(publicUrl),
   title: {
-    default: "PROOF — Don’t trust the hype. Verify the token.",
-    template: "%s · PROOF",
+    default: "zero — Don’t trust the hype. Verify the token.",
+    template: "%s · zero",
   },
   description:
-    "Evidence-backed onchain token intelligence, contract security inspection, holder concentration, liquidity analysis, and real-time Telegram alerts for Robinhood Chain.",
+    "Evidence-backed onchain token intelligence, mint and freeze authority inspection, Token-2022 extension checks, holder concentration, liquidity depth, and Telegram alerts for Solana.",
   icons: {
     icon: [
       { url: "/favicon.svg", type: "image/svg+xml" },
@@ -23,27 +23,29 @@ export const metadata: Metadata = {
   },
   openGraph: {
     type: "website",
-    siteName: "PROOF",
-    title: "PROOF — Don’t trust the hype. Verify the token.",
+    siteName: "zero",
+    title: "zero — Don’t trust the hype. Verify the token.",
     description:
-      "Evidence-backed onchain token intelligence and safety analysis for Robinhood Chain.",
-    images: [{ url: "/brand/og-image.png", width: 1200, height: 630, alt: "PROOF — Robinhood Chain Token Intelligence" }],
+      "Paste any Solana SPL or Token-2022 mint address for verifiable security findings, holder concentration, liquidity pools, and live alerts.",
+    images: [{ url: "/brand/og-image.png", width: 1200, height: 630, alt: "zero — Solana Token Intelligence" }],
   },
   twitter: {
     card: "summary_large_image",
-    site: "@futurelaunchxyz",
-    creator: "@futurelaunchxyz",
-    title: "PROOF — Don’t trust the hype. Verify the token.",
+    title: "zero — Don’t trust the hype. Verify the token.",
     description:
-      "Evidence-backed onchain token intelligence and safety analysis for Robinhood Chain.",
+      "Paste any Solana SPL or Token-2022 mint address for verifiable security findings, holder concentration, and live alerts.",
     images: ["/brand/og-image.png"],
   },
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
   return (
     <html lang="en" className="dark">
-      <body className="min-h-screen bg-[#050506] text-white antialiased">
+      <body className="min-h-screen bg-[#050506] text-[#f4f4f5] antialiased selection:bg-white selection:text-black">
         <Providers>
           <div className="flex min-h-screen flex-col">
             <Header />

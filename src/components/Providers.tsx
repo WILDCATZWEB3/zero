@@ -2,19 +2,7 @@
 
 import React, { createContext, useContext, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { WagmiProvider, createConfig, http } from "wagmi";
-import { injected } from "wagmi/connectors";
-import { robinhoodMainnetChain, robinhoodTestnetChain, type ChainKey } from "@/lib/chains";
-
-export const wagmiConfig = createConfig({
-  chains: [robinhoodMainnetChain, robinhoodTestnetChain],
-  connectors: [injected()],
-  transports: {
-    [robinhoodMainnetChain.id]: http("https://rpc.mainnet.chain.robinhood.com"),
-    [robinhoodTestnetChain.id]: http("https://rpc.testnet.chain.robinhood.com"),
-  },
-  ssr: true,
-});
+import { DEFAULT_CHAIN, type ChainKey } from "@/lib/chains";
 
 interface ChainCtx {
   chain: ChainKey;
@@ -22,7 +10,7 @@ interface ChainCtx {
 }
 
 const ChainContext = createContext<ChainCtx>({
-  chain: "mainnet",
+  chain: DEFAULT_CHAIN,
   setChain: () => {},
 });
 
@@ -32,15 +20,13 @@ export function useChain() {
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
-  const [chain, setChain] = useState<ChainKey>("mainnet");
+  const [chain, setChain] = useState<ChainKey>(DEFAULT_CHAIN);
 
   return (
-    <WagmiProvider config={wagmiConfig}>
-      <QueryClientProvider client={queryClient}>
-        <ChainContext.Provider value={{ chain, setChain }}>
-          {children}
-        </ChainContext.Provider>
-      </QueryClientProvider>
-    </WagmiProvider>
+    <QueryClientProvider client={queryClient}>
+      <ChainContext.Provider value={{ chain, setChain }}>
+        {children}
+      </ChainContext.Provider>
+    </QueryClientProvider>
   );
 }

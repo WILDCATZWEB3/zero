@@ -2,61 +2,38 @@ import Link from "next/link";
 
 export function Footer() {
   return (
-    <footer className="mt-20 border-t border-[#1d1d22] bg-[#050506]">
-      <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-        <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
+    <footer className="border-t border-[#1c1c20] bg-[#050506]">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6 py-10">
+        <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
-            <img
-              src="/brand/proof-mark.svg"
-              alt="PROOF"
-              width={28}
-              height={28}
-              className="h-7 w-7 rounded-md border border-[#242429]"
-            />
+            <img src="/brand/zero-mark.svg" alt="zero" className="h-7 w-7 rounded-md border border-[#27272a]" />
             <div>
-              <div className="text-sm font-medium text-white">
-                PROOF — Know what you’re holding.
-              </div>
-              <div className="text-xs text-[#71717a]">
-                Onchain token intelligence for Robinhood Chain (Chain ID 4663 &amp; Testnet 46630).
-              </div>
+              <div className="text-sm font-semibold tracking-[0.06em] text-white">zero</div>
+              <div className="text-xs text-[#71717a]">zero — Know what you’re holding.</div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-xs text-[#8a8a94]">
-            <Link href="/scanner" className="hover:text-white transition-colors">
-              Scanner
-            </Link>
-            <Link href="/watchlist" className="hover:text-white transition-colors">
-              Watchlist
-            </Link>
-            <Link href="/alerts" className="hover:text-white transition-colors">
-              Alerts
-            </Link>
-            <Link href="/about" className="hover:text-white transition-colors">
-              Methodology
-            </Link>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[#a1a1aa]">
+            <Link href="/scanner" className="hover:text-white transition-colors">Token Scanner</Link>
+            <Link href="/watchlist" className="hover:text-white transition-colors">Watchlist</Link>
+            <Link href="/alerts" className="hover:text-white transition-colors">Telegram Alerts</Link>
+            <Link href="/about" className="hover:text-white transition-colors">Methodology</Link>
             <a
-              href="https://robinhoodchain.blockscout.com"
+              href="https://solscan.io"
               target="_blank"
               rel="noopener noreferrer"
               className="hover:text-white transition-colors"
             >
-              Explorer
-            </a>
-            <a
-              href="https://x.com/futurelaunchxyz"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-mono text-[#d4d4d8] hover:text-white transition-colors"
-            >
-              @futurelaunchxyz
+              Solscan
             </a>
           </div>
         </div>
 
-        <div className="mt-6 border-t border-[#16161a] pt-5 text-xs text-[#5c5c66]">
-          PROOF reports verifiable onchain state, contract mechanisms, and indexed market data. It does not offer investment advice, nor does it guarantee that any token is safe or fraudulent.
+        <div className="mt-6 border-t border-[#141418] pt-5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-[11px] text-[#71717a]">
+          <p>
+            Evidence-backed SPL &amp; Token-2022 intelligence for Solana. No wallet required to scan. No native token.
+          </p>
+          <p>Informational only. Never financial advice or a guarantee of token safety.</p>
         </div>
       </div>
     </footer>

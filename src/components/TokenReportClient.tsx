@@ -127,7 +127,7 @@ export function TokenReportClient({
         <div className="mt-10 rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-10 text-center">
           <Loader2 className="mx-auto h-6 w-6 animate-spin text-white" />
           <div className="mt-4 text-sm font-medium text-white">
-            Inspecting {shortAddress(address, 8, 6)} on Robinhood Chain ({chain})
+            Inspecting {shortAddress(address, 8, 6)} on Solana ({chain})
           </div>
           <p className="mt-1.5 text-xs text-[#8a8a94]">
             Reading ERC-20 state, EIP-1967 proxy slots, verified ABI/source, holder balances, DEX liquidity, and recent transfers…
@@ -155,10 +155,10 @@ export function TokenReportClient({
                   Back to Scanner
                 </Link>
                 <Link
-                  href={`/token/${address}?chain=${chain === "mainnet" ? "testnet" : "mainnet"}`}
+                  href={`/token/${address}?chain=${chain === "solana" ? "testnet" : "mainnet"}`}
                   className="rounded-lg border border-[#2a2a30] px-4 py-2 font-mono text-[#d4d4d8] hover:text-white"
                 >
-                  Try on {chain === "mainnet" ? "Testnet (46630)" : "Mainnet (4663)"}
+                  Try on {chain === "solana" ? "Testnet (46630)" : "Mainnet (4663)"}
                 </Link>
               </div>
             </div>
@@ -168,12 +168,14 @@ export function TokenReportClient({
     );
   }
 
-  const { overview, proxy, findings, severityCounts, holders, liquidity, activity } = report;
+  const { overview, findings, severityCounts, verificationChecklist, holders, liquidity, activity } = report;
+  const confirmedChecks = verificationChecklist.filter((v) => v.status === "confirmed");
+  const unverifiedChecks = verificationChecklist.filter((v) => v.status === "unavailable");
   const pageSize = 10;
   const totalHolderPages = Math.max(1, Math.ceil(holders.holders.length / pageSize));
   const pagedHolders = holders.holders.slice((holderPage - 1) * pageSize, holderPage * pageSize);
-  const totalTxPages = Math.max(1, Math.ceil(activity.transfers.length / pageSize));
-  const pagedTransfers = activity.transfers.slice((txPage - 1) * pageSize, txPage * pageSize);
+  const totalTxPages = Math.max(1, Math.ceil(activity.recentTransfers.length / pageSize));
+  const pagedTransfers = activity.recentTransfers.slice((txPage - 1) * pageSize, txPage * pageSize);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 animate-fade-up">
@@ -186,6 +188,13 @@ export function TokenReportClient({
         <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-start">
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
+              {overview.imageUrl && (
+                <img
+                  src={overview.imageUrl}
+                  alt={overview.symbol}
+                  className="h-9 w-9 rounded-full border border-[#27272a] bg-[#111114] object-cover"
+                />
+              )}
               <h1 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">
                 {overview.name}
               </h1>
@@ -193,8 +202,13 @@ export function TokenReportClient({
                 {overview.symbol}
               </span>
               <span className="rounded-md border border-[#242429] px-2 py-0.5 font-mono text-[11px] uppercase text-[#a1a1aa]">
-                {report.chainName} · {report.chainId}
+                {report.chainName} · {overview.tokenProgram === "token-2022" ? "Token-2022" : "SPL Token"}
               </span>
+              {overview.pumpFun?.isPumpFun && (
+                <span className="rounded-md border border-[#323238] bg-[#141418] px-2 py-0.5 font-mono text-[11px] text-[#e4e4e7]">
+                  Pump.fun · {overview.pumpFun.statusLabel}
+                </span>
+              )}
               <span
                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] uppercase ${
                   overview.verificationStatus === "verified"
@@ -223,12 +237,12 @@ export function TokenReportClient({
                 {copied ? "Copied" : "Copy"}
               </button>
               <a
-                href={overview.explorerUrl}
+                href={overview.tokenExplorerUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-[#d4d4d8] hover:text-white"
               >
-                Explorer <ExternalLink className="h-3 w-3" />
+                Solscan <ExternalLink className="h-3 w-3" />
               </a>
             </div>
           </div>
@@ -305,12 +319,12 @@ export function TokenReportClient({
             <div className="text-[11px] text-[#71717a]">Excl. burn, LP, contracts</div>
           </div>
           <div>
-            <div className="text-[11px] uppercase tracking-wider text-[#71717a]">Inspected Block</div>
+            <div className="text-[11px] uppercase tracking-wider text-[#71717a]">Inspected Slot</div>
             <div className="mt-1 font-mono text-base font-medium text-white tabular">
               #{report.latestBlock.toLocaleString()}
             </div>
             <div className="text-[11px] text-[#71717a]">
-              {overview.bytecodeSizeBytes.toLocaleString()} bytes
+              {overview.tokenProgram === "token-2022" ? `${overview.token2022Extensions.length} ext` : "SPL Program"}
             </div>
           </div>
         </div>
@@ -338,7 +352,7 @@ export function TokenReportClient({
             ["security", `Security & Evidence (${findings.length})`],
             ["holders", `Holders (${holders.holders.length})`],
             ["liquidity", `Liquidity (${liquidity.poolCount})`],
-            ["activity", `Activity (${activity.recentTransferCount})`],
+            ["activity", `Activity (${activity.recentTransfers.length})`],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -359,67 +373,71 @@ export function TokenReportClient({
       {/* TAB 1: SECURITY & EVIDENCE */}
       {tab === "security" && (
         <div className="mt-6 space-y-6">
-          {/* Contract Architecture & Ownership Strip */}
+          {/* Solana Mint, Freeze & Metadata Authority Strip */}
           <div className="grid gap-4 md:grid-cols-3">
             <div className="rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-5">
               <div className="text-[11px] uppercase tracking-wider text-[#71717a]">
-                Ownership / Admin
+                Mint Authority
               </div>
               <div className="mt-2 font-mono text-sm text-white">
-                {overview.ownerAddress ? (
+                {overview.mintAuthority ? (
                   <a
-                    href={overview.explorerUrl.replace(/\/address\/.+$/, `/address/${overview.ownerAddress}`)}
+                    href={`https://solscan.io/account/${overview.mintAuthority}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="hover:underline"
                   >
-                    {shortAddress(overview.ownerAddress, 8, 6)}
+                    {shortAddress(overview.mintAuthority, 8, 6)}
                   </a>
                 ) : (
-                  "No standard owner() detected"
+                  "Revoked (null)"
                 )}
               </div>
               <div className="mt-1 text-xs text-[#8a8a94]">
-                Classification: <span className="font-mono text-[#d4d4d8]">{overview.ownerType}</span>
+                {overview.mintAuthority ? "Can mint additional supply" : "Fixed supply — minting disabled"}
               </div>
             </div>
 
             <div className="rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-5">
               <div className="text-[11px] uppercase tracking-wider text-[#71717a]">
-                Proxy / Upgradeability
+                Freeze Authority
               </div>
               <div className="mt-2 font-mono text-sm text-white">
-                {proxy.isProxy ? proxy.proxyType || "Proxy Detected" : "Non-proxy (standard)"}
-              </div>
-              <div className="mt-1 text-xs text-[#8a8a94]">
-                {proxy.implementationAddress ? (
+                {overview.freezeAuthority ? (
                   <a
-                    href={overview.explorerUrl.replace(/\/address\/.+$/, `/address/${proxy.implementationAddress}`)}
+                    href={`https://solscan.io/account/${overview.freezeAuthority}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-mono text-[#d4d4d8] hover:underline"
+                    className="hover:underline"
                   >
-                    Impl: {shortAddress(proxy.implementationAddress, 6, 4)}
+                    {shortAddress(overview.freezeAuthority, 8, 6)}
                   </a>
                 ) : (
-                  "No EIP-1967 / EIP-1822 / EIP-1167 slot populated"
+                  "Revoked (null)"
                 )}
+              </div>
+              <div className="mt-1 text-xs text-[#8a8a94]">
+                {overview.freezeAuthority ? "Can freeze holder token accounts" : "Accounts cannot be frozen"}
               </div>
             </div>
 
             <div className="rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-5">
               <div className="text-[11px] uppercase tracking-wider text-[#71717a]">
-                Transfer Pause State
+                Metadata &amp; Program
               </div>
               <div className="mt-2 font-mono text-sm text-white">
-                {overview.paused === true
-                  ? "PAUSED (transfers halted)"
-                  : overview.paused === false
-                    ? "Active (paused() = false)"
-                    : "No paused() getter"}
+                {overview.metadataMutable === true
+                  ? "Mutable Metadata"
+                  : overview.metadataMutable === false
+                    ? "Immutable Metadata"
+                    : "Metadata Status Unverified"}
               </div>
               <div className="mt-1 text-xs text-[#8a8a94]">
-                {overview.contractName ? `Contract: ${overview.contractName}` : "Direct onchain read"}
+                {overview.updateAuthority
+                  ? `Update auth: ${shortAddress(overview.updateAuthority, 6, 4)}`
+                  : overview.tokenProgram === "token-2022"
+                    ? "Token-2022 Program"
+                    : "SPL Token Program"}
               </div>
             </div>
           </div>
@@ -437,7 +455,7 @@ export function TokenReportClient({
 
             {findings.length === 0 ? (
               <p className="rounded-lg border border-[#1d1d22] bg-[#08080a] p-4 text-sm text-[#a1a1aa]">
-                No privileged mint, pause, blacklist, fee, or proxy mechanisms were detected in verified ABI or standard bytecode selectors. This does not guarantee safety; always inspect full source code.
+                No elevated risk flags were detected in the inspected onchain mint and metadata accounts. This does not guarantee safety.
               </p>
             ) : (
               <div className="space-y-3">
@@ -489,7 +507,7 @@ export function TokenReportClient({
                 <span>Confirmed Onchain Checks</span>
               </div>
               <div className="space-y-3">
-                {report.confirmedChecks.map((c, i) => (
+                {confirmedChecks.map((c, i) => (
                   <div key={i} className="border-t border-[#18181c] pt-3 first:border-t-0 first:pt-0">
                     <div className="text-xs font-medium text-white">{c.check}</div>
                     <div className="mt-1 text-xs text-[#8a8a94]">{c.detail}</div>
@@ -504,7 +522,7 @@ export function TokenReportClient({
                 <span>Could Not Be Verified</span>
               </div>
               <div className="space-y-3">
-                {report.unverifiedChecks.map((u, i) => (
+                {unverifiedChecks.map((u, i) => (
                   <div key={i} className="border-t border-[#18181c] pt-3 first:border-t-0 first:pt-0">
                     <div className="text-xs font-medium text-[#d4d4d8]">{u.check}</div>
                     <div className="mt-1 text-xs text-[#8a8a94]">{u.detail}</div>
@@ -721,7 +739,7 @@ export function TokenReportClient({
       {tab === "liquidity" && (
         <div className="mt-6 space-y-6">
           <div className="rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-5 text-xs text-[#a1a1aa]">
-            <strong className="text-white">Liquidity source:</strong> {liquidity.lpHistoryNote}
+            <strong className="text-white">Liquidity source:</strong> {liquidity.lpHistoryNote}{liquidity.lpStatus ? ` ${liquidity.lpStatus.note}` : ""}
           </div>
 
           {liquidity.pools.length > 0 ? (
@@ -796,7 +814,7 @@ export function TokenReportClient({
                 Recent Transfers
               </div>
               <div className="mt-1 font-mono text-xl font-semibold text-white tabular">
-                {activity.recentTransferCount}
+                {activity.recentTransfers.length}
               </div>
             </div>
             <div className="rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-4">
@@ -804,17 +822,15 @@ export function TokenReportClient({
                 Active Wallets
               </div>
               <div className="mt-1 font-mono text-xl font-semibold text-white tabular">
-                {activity.activeWallets}
+                {activity.activeWalletsCount}
               </div>
             </div>
             <div className="rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-4">
               <div className="text-[11px] uppercase tracking-wider text-[#71717a]">
-                Sampled Volume
+                24h DEX Volume
               </div>
               <div className="mt-1 font-mono text-xl font-semibold text-white tabular">
-                {activity.totalVolumeUsd !== null
-                  ? fmtUsd(activity.totalVolumeUsd)
-                  : `${fmtNumber(activity.totalVolumeTokens)} ${overview.symbol}`}
+                {activity.volume24hUsd !== null ? fmtUsd(activity.volume24hUsd) : "Unavailable"}
               </div>
             </div>
             <div className="rounded-xl border border-[#1f1f24] bg-[#0a0a0c] p-4">
@@ -844,7 +860,7 @@ export function TokenReportClient({
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[#1d1d22] text-[11px] uppercase tracking-wider text-[#71717a]">
                   <tr>
-                    <th className="px-4 py-3">Tx / Block</th>
+                    <th className="px-4 py-3">Signature / Slot</th>
                     <th className="px-4 py-3">From</th>
                     <th className="px-4 py-3">To</th>
                     <th className="px-4 py-3 text-right">Amount ({overview.symbol})</th>
@@ -857,7 +873,7 @@ export function TokenReportClient({
                       <tr key={`${t.txHash}-${i}`} className="hover:bg-[#111114]">
                         <td className="px-4 py-3 font-mono">
                           <a
-                            href={t.explorerTxUrl}
+                            href={t.explorerUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-white hover:underline"
@@ -865,14 +881,10 @@ export function TokenReportClient({
                             {shortAddress(t.txHash, 6, 4)}
                           </a>
                           <div className="text-[11px] text-[#71717a]">
-                            <a
-                              href={t.explorerBlockUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-[#d4d4d8]"
-                            >
-                              #{t.blockNumber.toLocaleString()}
-                            </a>
+                            <span>Slot #{t.blockNumber.toLocaleString()}</span>
+                            {t.kind && (
+                              <span className="ml-2 uppercase text-[#a1a1aa]">{t.kind}</span>
+                            )}
                             {t.isLarge && (
                               <span className="ml-2 rounded border border-white/40 px-1.5 py-0.2 text-[10px] text-white">
                                 LARGE
@@ -897,7 +909,7 @@ export function TokenReportClient({
                   ) : (
                     <tr>
                       <td colSpan={5} className="px-4 py-6 text-center text-[#8a8a94]">
-                        No Transfer logs observed in the sampled block window.
+                        No recent parsed token movements observed from Solana RPC.
                       </td>
                     </tr>
                   )}
