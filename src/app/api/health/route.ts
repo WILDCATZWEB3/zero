@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { CHAINS } from "@/lib/chains";
 import { countAccounts, latestMonitorRun, storageMode } from "@/lib/storage";
-import { isTelegramConfigured, telegramWebhookStatus } from "@/lib/telegram";
+import { ensureTelegramWebhook, isTelegramConfigured, telegramWebhookStatus } from "@/lib/telegram";
 import { schedulerStatus } from "@/lib/scheduler";
 
 export async function GET() {
@@ -12,6 +12,9 @@ export async function GET() {
     latestRun = await latestMonitorRun();
   } catch {
     accounts = null;
+  }
+  if (telegramWebhookStatus().detail === "Webhook registration has not run yet.") {
+    await ensureTelegramWebhook().catch(() => {});
   }
   return NextResponse.json({
     ok: true,

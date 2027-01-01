@@ -58,16 +58,27 @@ export interface TelegramWebhookStatus {
   detail: string;
 }
 
-let lastWebhook: TelegramWebhookStatus = {
-  configured: false,
-  attempted: false,
-  ok: false,
-  url: null,
-  detail: "Webhook registration has not run yet.",
-};
+const webhookGlobal = globalThis as typeof globalThis & { __proofTelegramWebhook?: TelegramWebhookStatus };
+
+function webhookState(): TelegramWebhookStatus {
+  if (!webhookGlobal.__proofTelegramWebhook) {
+    webhookGlobal.__proofTelegramWebhook = {
+      configured: false,
+      attempted: false,
+      ok: false,
+      url: null,
+      detail: "Webhook registration has not run yet.",
+    };
+  }
+  return webhookGlobal.__proofTelegramWebhook;
+}
+
+function setWebhookState(next: TelegramWebhookStatus) {
+  webhookGlobal.__proofTelegramWebhook = next;
+}
 
 export function telegramWebhookStatus(): TelegramWebhookStatus {
-  return lastWebhook;
+  return webhookState();
 }
 
 export async function ensureTelegramWebhook(): Promise<TelegramWebhookStatus> {
@@ -75,24 +86,24 @@ export async function ensureTelegramWebhook(): Promise<TelegramWebhookStatus> {
   const secret = process.env.PROOF_TELEGRAM_WEBHOOK_SECRET?.trim() || "";
   const publicUrl = (process.env.PUBLIC_URL || "").replace(/\/$/, "");
   if (!token) {
-    lastWebhook = {
+    setWebhookState({
       configured: false,
       attempted: false,
       ok: false,
       url: null,
       detail: "PROOF_TELEGRAM_BOT_TOKEN is not set. Webhook registration waits for the BotFather token.",
-    };
-    return lastWebhook;
+    });
+    return webhookState();
   }
   if (!publicUrl) {
-    lastWebhook = {
+    setWebhookState({
       configured: true,
       attempted: false,
       ok: false,
       url: null,
       detail: "PUBLIC_URL is not set, so the Telegram webhook URL cannot be registered.",
-    };
-    return lastWebhook;
+    });
+    return webhookState();
   }
   const url = `${publicUrl}/api/telegram/webhook`;
   try {
@@ -108,23 +119,23 @@ export async function ensureTelegramWebhook(): Promise<TelegramWebhookStatus> {
       signal: AbortSignal.timeout(10_000),
     });
     const body = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
-    lastWebhook = {
+    setWebhookState({
       configured: true,
       attempted: true,
       ok: Boolean(res.ok && body?.ok),
       url,
       detail: body?.description || (res.ok ? "Webhook registered." : `Telegram setWebhook failed with HTTP ${res.status}.`),
-    };
+    });
   } catch {
-    lastWebhook = {
+    setWebhookState({
       configured: true,
       attempted: true,
       ok: false,
       url,
       detail: "Telegram setWebhook request failed.",
-    };
+    });
   }
-  return lastWebhook;
+  return webhookState();
 }
 
 export async function resolveTelegramBotUsername(): Promise<string | null> {
