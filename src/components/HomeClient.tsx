@@ -271,7 +271,7 @@ export function HomeClient({
             </div>
           </div>
           <a
-            href="https://docs.robinhood.com/chain"
+            href="https://solana.com/docs"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#2a2a30] px-3.5 py-2 text-xs font-mono text-[#d4d4d8] hover:border-[#52525b] hover:text-white"
