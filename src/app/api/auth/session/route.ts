@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAddress, isAddress, verifyMessage, type Hex } from "viem";
 import { clearSessionCookie, getSession, setSessionCookie } from "@/lib/auth";
-import { consumeSiweNonce, storageMode } from "@/lib/storage";
+import { consumeSiweNonce, recordAccount, storageMode } from "@/lib/storage";
 
 export async function GET() {
   const session = await getSession();
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
       if (!address || !isAddress(address) || !message || !signature || !nonce) {
         return NextResponse.json({ error: "Invalid SIWE payload" }, { status: 400 });
       }
-      if (!consumeSiweNonce(address, nonce) || !message.includes(nonce)) {
+      if (!(await consumeSiweNonce(address, nonce)) || !message.includes(nonce)) {
         return NextResponse.json({ error: "Nonce expired or invalid. Please sign again." }, { status: 401 });
       }
       const checksum = getAddress(address);
@@ -40,6 +40,7 @@ export async function POST(req: NextRequest) {
         authMethod: "siwe" as const,
         createdAt: new Date().toISOString(),
       };
+      await recordAccount(session).catch(() => {});
       await setSessionCookie(session);
       return NextResponse.json({ session });
     }
@@ -56,6 +57,7 @@ export async function POST(req: NextRequest) {
         authMethod: "email" as const,
         createdAt: new Date().toISOString(),
       };
+      await recordAccount(session).catch(() => {});
       await setSessionCookie(session);
       return NextResponse.json({ session });
     }

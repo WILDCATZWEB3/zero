@@ -7,6 +7,6 @@ export async function GET(req: NextRequest) {
   if (!isAddress(address)) {
     return NextResponse.json({ error: "Valid EVM address required" }, { status: 400 });
   }
-  const nonce = issueSiweNonce(address);
+  const nonce = await issueSiweNonce(address);
   return NextResponse.json({ nonce });
 }

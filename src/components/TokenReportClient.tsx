@@ -289,7 +289,7 @@ export function TokenReportClient({
             <div className="text-[11px] text-[#71717a]">{overview.decimals} decimals</div>
           </div>
           <div>
-            <div className="text-[11px] uppercase tracking-wider text-[#71717a]">Liquidity</div>
+            <div className="text-[11px] uppercase tracking-wider text-[#71717a]">Pool liquidity (sum)</div>
             <div className="mt-1 font-mono text-base font-medium text-white tabular">
               {fmtUsd(liquidity.totalLiquidityUsd)}
             </div>

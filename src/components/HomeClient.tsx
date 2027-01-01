@@ -89,7 +89,7 @@ export function HomeClient({
             </h2>
             <p className="mt-1 text-xs text-[#8a8a94]">
               {chain === "mainnet"
-                ? "Live ERC-20 tokens with indexed Robinhood Chain DEX liquidity via DexScreener."
+                ? "Each row uses that token’s own DexScreener pools. Liquidity and 24h volume are sums across those pools, counted once per pool."
                 : "Live ERC-20 tokens indexed on Robinhood Chain Testnet Blockscout."}
             </p>
           </div>
@@ -119,10 +119,10 @@ export function HomeClient({
                   <th className="px-4 py-3 font-medium">Contract</th>
                   <th className="px-4 py-3 text-right font-medium">Price</th>
                   <th className="px-4 py-3 text-right font-medium">
-                    {chain === "mainnet" ? "Liquidity" : "Holders"}
+                    {chain === "mainnet" ? "Pool liquidity (sum)" : "Holders"}
                   </th>
                   <th className="px-4 py-3 text-right font-medium">
-                    {chain === "mainnet" ? "24h Volume" : "Source"}
+                    {chain === "mainnet" ? "24h pool volume (sum)" : "Source"}
                   </th>
                   <th className="px-4 py-3 text-right font-medium">Report</th>
                 </tr>

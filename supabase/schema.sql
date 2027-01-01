@@ -66,3 +66,28 @@ CREATE TABLE IF NOT EXISTS proof.alert_events (
 
 CREATE INDEX IF NOT EXISTS idx_proof_alerts_user ON proof.alert_events (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_proof_watchlists_user ON proof.watchlists (user_id);
+
+CREATE TABLE IF NOT EXISTS proof.accounts (
+  user_id TEXT PRIMARY KEY,
+  wallet_address TEXT,
+  email TEXT,
+  auth_method TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS proof.siwe_nonces (
+  address TEXT PRIMARY KEY,
+  nonce TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS proof.monitor_runs (
+  id TEXT PRIMARY KEY,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  finished_at TIMESTAMPTZ,
+  checked_tokens INTEGER NOT NULL DEFAULT 0,
+  new_alerts INTEGER NOT NULL DEFAULT 0,
+  telegram_delivered INTEGER NOT NULL DEFAULT 0,
+  trigger TEXT NOT NULL
+);

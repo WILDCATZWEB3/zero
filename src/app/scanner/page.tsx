@@ -107,7 +107,7 @@ export default function ScannerPage() {
                     <th className="px-4 py-3">Token</th>
                     <th className="px-4 py-3 text-right">Price</th>
                     <th className="px-4 py-3 text-right">
-                      {chain === "mainnet" ? "Liquidity" : "Holders"}
+                      {chain === "mainnet" ? "Pool liquidity (sum)" : "Holders"}
                     </th>
                     <th className="px-4 py-3 text-right">Action</th>
                   </tr>

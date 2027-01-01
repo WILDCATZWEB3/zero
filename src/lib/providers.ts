@@ -1,6 +1,7 @@
 import { getAddress, isAddress } from "viem";
 import { CHAINS, type ChainKey, explorerAddressUrl } from "./chains";
 import { cached } from "./cache";
+import { aggregateTokenMarket, collectCandidateTokens } from "./liquidity";
 import type { LiquidityPool, TrendingTokenRecord } from "./types";
 
 async function fetchJson<T>(url: string, timeoutMs = 10_000): Promise<T | null> {
@@ -168,6 +169,10 @@ export interface DexScreenerTokenMarket {
   priceChange24h: number | null;
   marketCapUsd: number | null;
   fdvUsd: number | null;
+  liquidityUsd: number | null;
+  volume24hUsd: number | null;
+  poolCount: number;
+  truncated: boolean;
   pools: LiquidityPool[];
 }
 
@@ -176,65 +181,64 @@ export async function fetchDexScreenerToken(
   address: string
 ): Promise<DexScreenerTokenMarket | null> {
   const chain = CHAINS[chainKey];
-  if (!chain.dexScreenerChainId) return null;
+  const dexChainId = chain.dexScreenerChainId;
+  if (!dexChainId) return null;
   const lower = address.toLowerCase();
 
   return cached(`ds:token:${chainKey}:${lower}`, 60_000, async () => {
     const raw = await fetchJson<DexScreenerPairRaw[]>(
-      `https://api.dexscreener.com/token-pairs/v1/${chain.dexScreenerChainId}/${address}`,
+      `https://api.dexscreener.com/token-pairs/v1/${dexChainId}/${address}`,
       9_000
     );
     if (!Array.isArray(raw) || raw.length === 0) return null;
+    const market = aggregateTokenMarket(address, raw, dexChainId);
+    if (!market) return null;
 
-    const pairs = raw
-      .filter((p) => p.chainId === chain.dexScreenerChainId)
-      .sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0));
-
-    if (!pairs.length) return null;
-
-    const primary = pairs.find((p) => p.baseToken?.address?.toLowerCase() === lower) || pairs[0];
-    const priceUsd =
-      primary.baseToken?.address?.toLowerCase() === lower && primary.priceUsd
-        ? Number(primary.priceUsd)
-        : null;
-
-    const pools: LiquidityPool[] = pairs.slice(0, 12).map((p) => ({
+    const pools: LiquidityPool[] = market.pools.map((p) => ({
       pairAddress: p.pairAddress,
-      dexId: p.dexId || "dex",
-      labels: p.labels || [],
-      baseSymbol: p.baseToken?.symbol || "?",
-      quoteSymbol: p.quoteToken?.symbol || "?",
-      liquidityUsd: typeof p.liquidity?.usd === "number" ? p.liquidity.usd : null,
-      baseReserve: typeof p.liquidity?.base === "number" ? p.liquidity.base : null,
-      quoteReserve: typeof p.liquidity?.quote === "number" ? p.liquidity.quote : null,
-      volume24hUsd: typeof p.volume?.h24 === "number" ? p.volume.h24 : null,
-      volume6hUsd: typeof p.volume?.h6 === "number" ? p.volume.h6 : null,
-      txns24hBuys: typeof p.txns?.h24?.buys === "number" ? p.txns.h24.buys : null,
-      txns24hSells: typeof p.txns?.h24?.sells === "number" ? p.txns.h24.sells : null,
-      priceUsd: p.priceUsd ? Number(p.priceUsd) : null,
-      priceChange24h: typeof p.priceChange?.h24 === "number" ? p.priceChange.h24 : null,
-      pairCreatedAt: typeof p.pairCreatedAt === "number" ? p.pairCreatedAt : null,
-      dexScreenerUrl: p.url || null,
-      explorerUrl: isAddress(p.pairAddress) ? explorerAddressUrl(chain, p.pairAddress) : (p.url || chain.explorerUrl),
+      dexId: p.dexId,
+      labels: p.labels,
+      baseSymbol: p.baseSymbol,
+      quoteSymbol: p.quoteSymbol,
+      liquidityUsd: p.liquidityUsd,
+      baseReserve: p.baseReserve,
+      quoteReserve: p.quoteReserve,
+      volume24hUsd: p.volume24hUsd,
+      volume6hUsd: p.volume6hUsd,
+      txns24hBuys: p.txns24hBuys,
+      txns24hSells: p.txns24hSells,
+      priceUsd: p.priceUsd,
+      priceChange24h: p.priceChange24h,
+      pairCreatedAt: p.pairCreatedAt,
+      dexScreenerUrl: p.dexScreenerUrl,
+      explorerUrl: isAddress(p.pairAddress) ? explorerAddressUrl(chain, p.pairAddress) : (p.dexScreenerUrl || chain.explorerUrl),
     }));
 
     return {
-      priceUsd: Number.isFinite(priceUsd) ? priceUsd : null,
-      priceChange24h:
-        typeof primary.priceChange?.h24 === "number" ? primary.priceChange.h24 : null,
-      marketCapUsd:
-        primary.baseToken?.address?.toLowerCase() === lower &&
-        typeof primary.marketCap === "number"
-          ? primary.marketCap
-          : null,
-      fdvUsd:
-        primary.baseToken?.address?.toLowerCase() === lower &&
-        typeof primary.fdv === "number"
-          ? primary.fdv
-          : null,
+      priceUsd: market.priceUsd,
+      priceChange24h: market.priceChange24h,
+      marketCapUsd: market.marketCapUsd,
+      fdvUsd: market.fdvUsd,
+      liquidityUsd: market.liquidityUsd,
+      volume24hUsd: market.volume24hUsd,
+      poolCount: market.poolCount,
+      truncated: market.truncated,
       pools,
     };
   });
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  let i = 0;
+  async function worker() {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return out;
 }
 
 export async function fetchTrendingTokens(chainKey: ChainKey): Promise<TrendingTokenRecord[]> {
@@ -242,11 +246,15 @@ export async function fetchTrendingTokens(chainKey: ChainKey): Promise<TrendingT
 
   return cached(`trending:${chainKey}`, 2 * 60_000, async () => {
     if (chainKey === "mainnet") {
-      // Pull real active pools paired with Robinhood Chain WETH + Robinhood search pairs
       const weth = "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73";
-      const [wethPairs, searchRes] = await Promise.all([
+      const usdg = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
+      const [wethPairs, usdgPairs, searchRes] = await Promise.all([
         fetchJson<DexScreenerPairRaw[]>(
           `https://api.dexscreener.com/token-pairs/v1/robinhood/${weth}`,
+          9_000
+        ),
+        fetchJson<DexScreenerPairRaw[]>(
+          `https://api.dexscreener.com/token-pairs/v1/robinhood/${usdg}`,
           9_000
         ),
         fetchJson<{ pairs?: DexScreenerPairRaw[] }>(
@@ -255,65 +263,47 @@ export async function fetchTrendingTokens(chainKey: ChainKey): Promise<TrendingT
         ),
       ]);
 
-      const allPairs = [
+      const discovered = [
         ...(Array.isArray(wethPairs) ? wethPairs : []),
-        ...(searchRes?.pairs || []).filter((p) => p.chainId === "robinhood"),
+        ...(Array.isArray(usdgPairs) ? usdgPairs : []),
+        ...(searchRes?.pairs || []),
       ];
-
-      const byAddr = new Map<string, TrendingTokenRecord>();
-      for (const p of allPairs) {
-        if (p.chainId !== "robinhood") continue;
-        const t = p.baseToken;
-        if (!t?.address || t.address === "0x0000000000000000000000000000000000000000") continue;
-        const key = t.address.toLowerCase();
-        const liq = typeof p.liquidity?.usd === "number" ? p.liquidity.usd : 0;
-        const existing = byAddr.get(key);
-        if (!existing || liq > (existing.liquidityUsd || 0)) {
-          byAddr.set(key, {
-            address: getAddress(t.address),
-            chain: "mainnet",
-            name: t.name || t.symbol,
-            symbol: t.symbol || "?",
-            priceUsd: p.priceUsd ? Number(p.priceUsd) : null,
-            priceChange24h: typeof p.priceChange?.h24 === "number" ? p.priceChange.h24 : null,
-            liquidityUsd: typeof p.liquidity?.usd === "number" ? p.liquidity.usd : null,
-            volume24hUsd: typeof p.volume?.h24 === "number" ? p.volume.h24 : null,
-            holdersCount: null,
-            dexId: p.dexId || null,
-            source: "dexscreener",
-          });
+      const candidates = collectCandidateTokens(discovered, "robinhood");
+      const pinned = [
+        { address: weth, name: "Robinhood Wrapped ETH", symbol: "WETH" },
+        { address: usdg, name: "Global Dollar", symbol: "USDG" },
+      ];
+      for (const pin of pinned) {
+        if (!candidates.some((c) => c.address.toLowerCase() === pin.address.toLowerCase())) {
+          candidates.unshift(pin);
         }
       }
 
-      // Ensure USDG is included if paired as quote
-      for (const p of allPairs) {
-        if (p.chainId !== "robinhood") continue;
-        const q = p.quoteToken;
-        if (!q?.address || q.address === "0x0000000000000000000000000000000000000000") continue;
-        const key = q.address.toLowerCase();
-        if (!byAddr.has(key) && (p.liquidity?.usd || 0) > 10_000) {
-          byAddr.set(key, {
-            address: getAddress(q.address),
-            chain: "mainnet",
-            name: q.name || q.symbol,
-            symbol: q.symbol || "?",
-            priceUsd: q.symbol === "USDG" ? 1 : null,
-            priceChange24h: null,
-            liquidityUsd: typeof p.liquidity?.usd === "number" ? p.liquidity.usd : null,
-            volume24hUsd: typeof p.volume?.h24 === "number" ? p.volume.h24 : null,
-            holdersCount: null,
-            dexId: p.dexId || null,
-            source: "dexscreener",
-          });
-        }
-      }
+      const ranked = await mapLimit(candidates.slice(0, 16), 4, async (candidate) => {
+        const own = await fetchDexScreenerToken("mainnet", candidate.address);
+        if (!own) return null;
+        return {
+          address: getAddress(candidate.address),
+          chain: "mainnet" as const,
+          name: candidate.name,
+          symbol: candidate.symbol,
+          priceUsd: own.priceUsd,
+          priceChange24h: own.priceChange24h,
+          liquidityUsd: own.liquidityUsd,
+          volume24hUsd: own.volume24hUsd,
+          holdersCount: null,
+          dexId: own.pools[0]?.dexId || null,
+          poolCount: own.poolCount,
+          source: "dexscreener" as const,
+        };
+      });
 
-      return [...byAddr.values()]
-        .sort((a, b) => (b.volume24hUsd || 0) + (b.liquidityUsd || 0) * 0.25 - ((a.volume24hUsd || 0) + (a.liquidityUsd || 0) * 0.25))
+      return ranked
+        .filter((row): row is NonNullable<typeof row> => Boolean(row))
+        .sort((a, b) => (b.volume24hUsd || 0) - (a.volume24hUsd || 0) || (b.liquidityUsd || 0) - (a.liquidityUsd || 0))
         .slice(0, 10);
     }
 
-    // Testnet: pull real ERC-20 tokens from Blockscout Testnet API
     const bs = await fetchJson<{ items?: BlockscoutTokenData[] }>(
       `${chain.explorerApiUrl}/tokens?type=ERC-20`,
       9_000
@@ -323,7 +313,7 @@ export async function fetchTrendingTokens(chainKey: ChainKey): Promise<TrendingT
       .slice(0, 10)
       .map((t) => ({
         address: getAddress((t.address_hash || t.address)!),
-        chain: "testnet",
+        chain: "testnet" as const,
         name: t.name || "Unknown Token",
         symbol: t.symbol || "?",
         priceUsd: t.exchange_rate ? Number(t.exchange_rate) : null,
@@ -332,7 +322,7 @@ export async function fetchTrendingTokens(chainKey: ChainKey): Promise<TrendingT
         volume24hUsd: null,
         holdersCount: Number(t.holders_count || t.holders || 0) || null,
         dexId: null,
-        source: "blockscout",
+        source: "blockscout" as const,
       }));
   });
 }
