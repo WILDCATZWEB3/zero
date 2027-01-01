@@ -221,7 +221,7 @@ export function HomeClient({
             How zero works
           </h2>
           <p className="mt-2 text-sm text-[#8a8a94]">
-            Every finding is backed by an onchain read, storage slot, verified ABI, bytecode selector, or indexed pool — never an opaque score.
+            Every finding is backed by a Solana RPC account read, Metaplex PDA, Token-2022 extension, or indexed pool — never an opaque score.
           </p>
         </div>
 
@@ -232,7 +232,7 @@ export function HomeClient({
               1. Direct Contract Inspection
             </h3>
             <p className="mt-2 text-xs leading-relaxed text-[#8a8a94]">
-              Reads ERC-20 metadata, owner and pause state, EIP-1967/1822/1167 proxy slots, verified Sourcify/Blockscout source, and runtime bytecode selectors directly from Solana.
+              Reads SPL and Token-2022 mint accounts, mint and freeze authorities, Metaplex metadata mutability, Token-2022 extensions, and Pump.fun bonding curves directly from Solana.
             </p>
           </div>
 
@@ -252,7 +252,7 @@ export function HomeClient({
               3. Verified Onchain Watchlist Alerts
             </h3>
             <p className="mt-2 text-xs leading-relaxed text-[#8a8a94]">
-              Monitors watched tokens for ownership transfers, role grants, pauses, upgrades, large holder moves, and liquidity drops, delivering deduplicated alerts to Telegram.
+              Monitors watched tokens for mint and freeze authority changes, metadata authority changes, large holder moves, and liquidity drops, delivering deduplicated alerts to Telegram.
             </p>
           </div>
         </div>
@@ -266,7 +266,7 @@ export function HomeClient({
                 Built natively for Solana
               </div>
               <div className="text-xs text-[#8a8a94]">
-                Arbitrum Orbit L2 · Mainnet Chain ID 4663 · Testnet Chain ID 46630 · Gas in ETH
+                SPL Token & Token-2022 · Metaplex Metadata · Pump.fun, Raydium, Orca & Meteora
               </div>
             </div>
           </div>
