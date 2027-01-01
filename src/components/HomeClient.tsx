@@ -201,7 +201,7 @@ export function HomeClient({
                 </div>
                 <div className="mt-3 flex items-center justify-between font-mono text-xs text-[#8a8a94]">
                   <span>{shortAddress(r.address, 6, 4)}</span>
-                  <span>{fmtRelativeTime(r.scannedAt)}</span>
+                  <span suppressHydrationWarning>{fmtRelativeTime(r.scannedAt)}</span>
                 </div>
                 <div className="mt-3 flex items-center gap-2 border-t border-[#18181c] pt-2.5 font-mono text-[11px]">
                   <span className="text-white">{r.criticalCount} Crit</span>
